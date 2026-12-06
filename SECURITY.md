@@ -25,7 +25,7 @@ Include:
 - The `stub` provider is fully offline and makes no network calls.
 - Trace parsing is best-effort and validates input with Pydantic; malformed
   input should raise a clear error rather than crash the process.
-- Secret redaction is **not** implemented in v0.1.0. Scrub secrets from traces
+- Secret redaction is **not** implemented in v0.2.0. Scrub secrets from traces
   before analysis.
 
 ## Supported versions
