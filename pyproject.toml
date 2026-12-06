@@ -1,0 +1,86 @@
+[project]
+name = "casetrace"
+dynamic = ["version"]
+description = "Flight recorder for multi-agent AI systems: deterministic root-cause attribution for agent failures"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "CaseTrace contributors" }]
+keywords = [
+    "llm",
+    "multi-agent",
+    "agents",
+    "root-cause",
+    "attribution",
+    "debugging",
+    "evaluation",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Debuggers",
+    "Topic :: Software Development :: Quality Assurance",
+    "Typing :: Typed",
+]
+dependencies = [
+    "typer>=0.12",
+    "rich>=13.7",
+    "pydantic>=2.8",
+]
+
+[project.optional-dependencies]
+gemini = ["google-genai>=1.0"]
+openai = ["openai>=1.40"]
+anthropic = ["anthropic>=0.39"]
+tokens = ["tiktoken>=0.7"]
+
+[project.urls]
+Homepage = "https://github.com/ammarfitwalla/casetrace"
+Repository = "https://github.com/ammarfitwalla/casetrace"
+Issues = "https://github.com/ammarfitwalla/casetrace/issues"
+Releases = "https://github.com/ammarfitwalla/casetrace/releases"
+Changelog = "https://github.com/ammarfitwalla/casetrace/releases"
+
+[project.scripts]
+casetrace = "casetrace.cli:app"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "pip-audit>=2.7",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/casetrace/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/casetrace"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unused_ignores = true
+files = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
