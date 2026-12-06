@@ -1,0 +1,125 @@
+"""Resumable batch evaluation over a trajectory dataset."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from .attributor import AttributionResult, StructureFirstAttributor
+from .baselines import AllAtOnceJudge
+from .providers.base import Provider
+from .runlog import append_run_log, build_run_log
+from .schemas import ConfigName, Trajectory
+
+ProgressCallback = Callable[[int, int, Trajectory, AttributionResult | None], None]
+"""Called as ``(position, total, trajectory, result)``; ``result`` is ``None``
+when a run was skipped because it already exists in the output log."""
+
+
+@dataclass(frozen=True)
+class EvalOutcome:
+    """How much work one :func:`run_evaluation` call did."""
+
+    processed: int
+    skipped: int
+    written: int
+
+
+def make_judge(
+    config: ConfigName, provider: Provider | None
+) -> StructureFirstAttributor | AllAtOnceJudge:
+    """Build the judge for a supported configuration."""
+
+    if config is ConfigName.STRUCTURE_FIRST:
+        return StructureFirstAttributor(provider)
+    if config is ConfigName.ALL_AT_ONCE:
+        return AllAtOnceJudge(provider)
+    raise ValueError(f"config {config.value!r} is not implemented in this release")
+
+
+def existing_run_keys(path: str | Path) -> set[tuple[str, str]]:
+    """Return ``(run_id, model)`` keys already present in a JSONL log."""
+
+    source = Path(path)
+    if not source.exists():
+        return set()
+
+    keys: set[tuple[str, str]] = set()
+    for line in source.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            # A crashed run can leave a partial final line; ignore it so a
+            # resumed run keeps making progress.
+            continue
+        if not isinstance(record, dict):
+            continue
+        run_id = record.get("run_id")
+        model = record.get("model")
+        if isinstance(run_id, str) and isinstance(model, str):
+            keys.add((run_id, model))
+    return keys
+
+
+def run_evaluation(
+    trajectories: Sequence[Trajectory],
+    *,
+    config: ConfigName,
+    provider: Provider | None,
+    model: str,
+    out: str | Path,
+    resume: bool = True,
+    overwrite: bool = False,
+    progress: ProgressCallback | None = None,
+) -> EvalOutcome:
+    """Attribute every trajectory and append protocol-shaped run logs.
+
+    The output is append-only by default. With ``resume=True`` any
+    ``(run_id, model)`` pair already in ``out`` is skipped, which makes a
+    long real-provider run restartable. ``overwrite=True`` truncates ``out``
+    first and takes precedence over ``resume``.
+    """
+
+    destination = Path(out)
+    if overwrite:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text("", encoding="utf-8")
+
+    existing = existing_run_keys(destination) if resume and not overwrite else set()
+    judge = make_judge(config, provider)
+
+    processed = 0
+    skipped = 0
+    written = 0
+    total = len(trajectories)
+
+    for position, trajectory in enumerate(trajectories, start=1):
+        processed += 1
+        run_id = f"{trajectory.id}:{config.value}"
+        if (run_id, model) in existing:
+            skipped += 1
+            if progress is not None:
+                progress(position, total, trajectory, None)
+            continue
+
+        result = judge.attribute(trajectory)
+        run_log = build_run_log(trajectory, config, result, model=model, run_id=run_id)
+        append_run_log(destination, run_log)
+        written += 1
+        if progress is not None:
+            progress(position, total, trajectory, result)
+
+    return EvalOutcome(processed=processed, skipped=skipped, written=written)
+
+
+__all__ = [
+    "EvalOutcome",
+    "ProgressCallback",
+    "existing_run_keys",
+    "make_judge",
+    "run_evaluation",
+]

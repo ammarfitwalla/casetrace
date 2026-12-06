@@ -12,11 +12,13 @@ dependencies, prunes unreferenced noise, and then asks a structured judge:
 It can also answer **NO_FAULT** on healthy runs and **ABSTAIN** when the
 evidence is insufficient.
 
-> **Status: v0.1.0 (MVP).** This release ships the deterministic graph/pruning
-> core, a generic JSONL adapter, a structure-first judge, an `all_at_once`
-> baseline, metrics, and the offline CLI. Benchmark numbers on Who&When and
-> Who&When Pro are **not** part of v0.1.0 — see [Scope](#scope-of-v010). The
-> project framing is engineering and evaluation quality, not research novelty.
+> **Status: v0.2.0.** This release adds a deterministic 40-trace controlled
+> suite (30 injected faults + 10 clean runs), resumable batch evaluation
+> (`casetrace eval`), and Markdown/JSON reporting (`casetrace report`). Public
+> benchmark reproduction on Who&When and Who&When Pro is still **not** part of
+> this release — see [Scope](#scope-of-v020). No benchmark numbers are claimed
+> yet. The project framing is engineering and evaluation quality, not research
+> novelty.
 
 For the plain-language overview see [`project_overview.md`](project_overview.md).
 For the frozen evaluation contract see
@@ -81,6 +83,23 @@ Append a protocol-shaped JSONL log for later reporting:
 casetrace analyze path/to/trace.jsonl --out results/runs.jsonl
 ```
 
+Batch-evaluate the bundled controlled suite and build a report:
+
+```bash
+casetrace eval --dataset controlled_mixed --provider stub --out results/controlled.jsonl
+casetrace report --input results/controlled.jsonl
+```
+
+The `stub` rows are demo-only (see [Limitations](#limitations)). Real-provider
+evaluation uses the same JSON prompt/parse path and resumes automatically if a
+run is interrupted:
+
+```bash
+casetrace eval --dataset controlled_mixed --provider gemini \
+  --model gemini-2.5-flash --out results/gemini.jsonl
+casetrace report --input results/gemini.jsonl --out results/gemini.md
+```
+
 From a source clone:
 
 ```bash
@@ -143,11 +162,27 @@ metric scoring; a real judge never sees it.
 | --- | --- |
 | `casetrace graph TRACE [--json] [--max-chars N]` | Print the handoff/tool graph and pruning savings. No LLM call. |
 | `casetrace analyze TRACE [--mode structure_first\|all_at_once] [--provider stub\|gemini\|openai\|anthropic] [--model ID] [--out FILE] [--json]` | Attribute one trace and optionally append a JSONL run log. |
+| `casetrace eval [--dataset controlled_mixed\|generic_jsonl] [--traces FILE] [--config structure_first\|all_at_once] [--provider stub\|gemini\|openai\|anthropic] [--model ID] [--out FILE] [--limit N] [--resume\|--no-resume] [--overwrite] [--json]` | Batch-evaluate a dataset and append resumable run logs. |
+| `casetrace report [--input FILE\|DIR] [--out FILE] [--json]` | Aggregate run logs into Markdown tables or JSON summaries. |
 | `casetrace demo [--trace fault\|clean] [--json]` | Run the bundled offline samples with the stub judge. |
 | `casetrace version` | Print the installed version. |
 
 `--provider stub` is the default and is deterministic. Real providers are
-**experimental** in v0.1.0 and are not exercised by CI.
+**experimental** in v0.2.0 and are not exercised by CI.
+
+## Controlled suite
+
+`casetrace eval --dataset controlled_mixed` uses a committed 40-trace suite
+generated deterministically by `python -m casetrace.controlled_suite`:
+
+- 10 clean runs,
+- 10 planner faults (bad routing at step 0),
+- 10 tool-executor faults (stale tool output at step 3),
+- 10 verifier faults (broken verification at step 4).
+
+The suite is synthetic, zero-ambiguity, and designed to exercise the graph,
+pruning, logging, and reporting pipeline — not to stand in for a public
+benchmark. It ships inside the wheel at `casetrace/data/controlled_mixed.jsonl`.
 
 ## Run log
 
@@ -156,7 +191,7 @@ protocol (`run_id`, `dataset`, `config`, `model`, `trace_*`, `ground_truth`,
 `prediction`, `metrics`, `systems_cost`). Metrics include agent match, exact and
 within-1 step match, error-mode match, joint match, false alarm, and abstention.
 
-## Scope of v0.1.0
+## Scope of v0.2.0
 
 Included:
 
@@ -165,13 +200,14 @@ Included:
 - `structure_first` judge and `all_at_once` baseline.
 - Offline `stub` judge, optional Gemini/OpenAI/Anthropic providers.
 - Metrics and protocol-shaped run logs.
-- `graph`, `analyze`, `demo`, `version` CLI commands.
+- Deterministic 40-trace controlled fault/clean suite.
+- Resumable batch evaluation (`eval`) and Markdown/JSON reporting (`report`).
+- `graph`, `analyze`, `eval`, `report`, `demo`, `version` CLI commands.
 
 Deferred to later releases:
 
 - Who&When v1 and Who&When Pro adapters and benchmark reproduction.
-- `casetrace eval` and `casetrace report` table generation.
-- Controlled fault-injected + clean evaluation suite.
+- Published benchmark numbers.
 - Calibrated abstention and split-conformal ablation.
 - `binary_search` and `step_by_step` baselines.
 
@@ -179,11 +215,15 @@ Deferred to later releases:
 
 - **The `stub` judge is not a real judge.** It reads an explicit error flag,
   then a clean-run marker, and otherwise abstains. It exists for offline demos
-  and tests, never as an evaluation baseline.
+  and tests, never as an evaluation baseline. Reports label `model=stub` rows as
+  demo-only.
+- **The controlled suite is synthetic.** It has zero-ambiguity ground truth and
+  is meant to exercise the pipeline. High stub scores on it are not evidence of
+  attribution quality.
 - **Token counts are estimates** (~4 characters/token) unless the optional
   `[tokens]` extra is installed. README and CLI output label them as token
   counts, not exact tokenizer totals, unless `tiktoken` is active.
-- **No benchmark numbers in v0.1.0.** Published Who&When/Pro results are
+- **No benchmark numbers in v0.2.0.** Published Who&When/Pro results are
   planned; none are claimed here.
 - **Real providers are experimental.** They share one JSON-parsing path and are
   not run in CI because that would require live keys and network access.
@@ -208,6 +248,8 @@ uv run mypy src
 uv run pytest
 uv run casetrace demo
 uv run casetrace graph examples/sample_fault_trace.jsonl
+uv run casetrace eval --dataset controlled_mixed --provider stub --out results/demo.jsonl
+uv run casetrace report --input results/demo.jsonl
 ```
 
 CI runs lint, strict type checking, a dependency audit, tests, and an offline

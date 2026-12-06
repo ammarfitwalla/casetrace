@@ -13,9 +13,15 @@ from rich.panel import Panel
 from rich.table import Table
 
 from . import __version__
-from .adapters import AdapterError, load_trajectory
+from .adapters import (
+    AdapterError,
+    load_controlled_suite,
+    load_trajectories,
+    load_trajectory,
+)
 from .attributor import AttributionError, AttributionResult, StructureFirstAttributor
 from .baselines import AllAtOnceJudge
+from .eval import run_evaluation
 from .graph import (
     DependencyGraph,
     PruneResult,
@@ -25,8 +31,9 @@ from .graph import (
 )
 from .providers import create_provider
 from .providers.base import Provider, ProviderError
+from .report import GroupSummary, build_report_markdown, load_run_logs, summarize
 from .runlog import append_run_log, build_run_log
-from .schemas import ConfigName, Step, Trajectory, VerdictType
+from .schemas import ConfigName, RunLog, Step, Trajectory, VerdictType
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -129,6 +136,163 @@ def analyze(
         out=out,
         as_json=as_json,
     )
+
+
+@app.command("eval")
+def eval_command(
+    dataset: Annotated[
+        str,
+        typer.Option(
+            "--dataset",
+            help="Dataset name: controlled_mixed or generic_jsonl",
+        ),
+    ] = "controlled_mixed",
+    traces: Annotated[
+        Path | None,
+        typer.Option(
+            "--traces",
+            help="Trajectory JSON/JSONL file used with --dataset generic_jsonl",
+        ),
+    ] = None,
+    config: Annotated[
+        str,
+        typer.Option("--config", help="structure_first or all_at_once"),
+    ] = "structure_first",
+    provider: Annotated[
+        str,
+        typer.Option("--provider", help="stub | gemini | openai | anthropic"),
+    ] = "stub",
+    model: Annotated[
+        str | None,
+        typer.Option("--model", help="Model ID for a real provider (optional)"),
+    ] = None,
+    out: Annotated[
+        Path,
+        typer.Option("--out", help="Append resumable JSONL run logs here"),
+    ] = Path("results/runs.jsonl"),
+    limit: Annotated[
+        int | None,
+        typer.Option("--limit", help="Evaluate only the first N traces"),
+    ] = None,
+    resume: Annotated[
+        bool,
+        typer.Option(
+            "--resume/--no-resume",
+            help="Skip runs already present in --out",
+        ),
+    ] = True,
+    overwrite: Annotated[
+        bool,
+        typer.Option("--overwrite", help="Truncate --out before running"),
+    ] = False,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit a machine-readable summary"),
+    ] = False,
+) -> None:
+    """Run a batch evaluation and append protocol-shaped run logs."""
+
+    config_value = _resolve_config(config)
+    resolved = _resolve_provider(provider, model)
+    model_label = model or (provider if resolved is None else resolved.model)
+    dataset_name, trajectories = _resolve_eval_dataset(dataset, traces)
+
+    if limit is not None:
+        if limit <= 0:
+            _fail("--limit must be a positive integer")
+        trajectories = trajectories[:limit]
+    if not trajectories:
+        _fail("the selected dataset is empty")
+
+    try:
+        outcome = run_evaluation(
+            trajectories,
+            config=config_value,
+            provider=resolved,
+            model=model_label,
+            out=out,
+            resume=resume,
+            overwrite=overwrite,
+            progress=None if as_json else _print_eval_progress,
+        )
+    except (ProviderError, AttributionError) as exc:
+        _fail(str(exc))
+
+    run_ids = {
+        f"{trajectory.id}:{config_value.value}" for trajectory in trajectories
+    }
+    current = [
+        run_log
+        for run_log in _load_run_logs(out)
+        if run_log.run_id in run_ids and run_log.model == model_label
+    ]
+    summaries = summarize(current)
+    overall = summaries[0] if summaries else None
+
+    if as_json:
+        payload = {
+            "dataset": dataset_name,
+            "config": config_value.value,
+            "model": model_label,
+            "processed": outcome.processed,
+            "skipped": outcome.skipped,
+            "written": outcome.written,
+            "out": str(out),
+            "summary": overall.model_dump(mode="json") if overall else None,
+        }
+        typer.echo(json.dumps(payload, indent=2))
+        return
+
+    console.print(
+        f"evaluated {outcome.processed} traces for {dataset_name}: "
+        f"wrote {outcome.written}, skipped {outcome.skipped} -> {out}"
+    )
+    if overall is not None:
+        _print_eval_summary(overall)
+
+
+@app.command("report")
+def report_command(
+    input: Annotated[
+        Path,
+        typer.Option("--input", help="Run-log JSONL file or directory"),
+    ] = Path("results"),
+    out: Annotated[
+        Path | None,
+        typer.Option("--out", help="Write Markdown here instead of stdout"),
+    ] = None,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable summaries"),
+    ] = False,
+) -> None:
+    """Build Markdown or JSON summary tables from committed run logs."""
+
+    run_logs = _load_run_logs(input)
+    if not run_logs:
+        _fail(f"no run logs found under {input}")
+
+    if as_json:
+        payload = {
+            "overall": [
+                summary.model_dump(mode="json")
+                for summary in summarize(run_logs, by_bucket=False)
+            ],
+            "by_token_bucket": [
+                summary.model_dump(mode="json")
+                for summary in summarize(run_logs, by_bucket=True)
+            ],
+        }
+        typer.echo(json.dumps(payload, indent=2))
+        return
+
+    markdown = build_report_markdown(run_logs)
+    if out is not None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(markdown, encoding="utf-8")
+        console.print(f"wrote report to {out}")
+        return
+    typer.echo(markdown, nl=False)
 
 
 @app.command()
@@ -297,6 +461,75 @@ def _load_trajectory(path: Path) -> Trajectory:
         return load_trajectory(path)
     except (AdapterError, OSError) as exc:
         _fail(str(exc))
+
+
+def _load_run_logs(path: Path) -> list[RunLog]:
+    try:
+        return load_run_logs(path)
+    except (OSError, ValueError) as exc:
+        _fail(str(exc))
+
+
+def _resolve_eval_dataset(
+    dataset: str, traces: Path | None
+) -> tuple[str, list[Trajectory]]:
+    key = dataset.strip().lower()
+    if key == "controlled_mixed":
+        return "controlled_mixed", load_controlled_suite()
+    if key in {"generic_jsonl", "jsonl"}:
+        if traces is None:
+            _fail("--traces PATH is required when --dataset generic_jsonl")
+        try:
+            return "generic_jsonl", load_trajectories(traces)
+        except (AdapterError, OSError) as exc:
+            _fail(str(exc))
+    _fail(
+        f"dataset {dataset!r} is not available in this release; "
+        "use controlled_mixed or generic_jsonl"
+    )
+
+
+def _print_eval_progress(
+    position: int,
+    total: int,
+    trajectory: Trajectory,
+    result: AttributionResult | None,
+) -> None:
+    prefix = f"[{position}/{total}] {trajectory.id}"
+    if result is None:
+        console.print(f"{prefix}: skip (already logged)")
+        return
+    verdict = result.verdict
+    if verdict.verdict is VerdictType.FAULT:
+        detail = f"FAULT {verdict.agent or '?'} @ step {verdict.step}"
+    else:
+        detail = verdict.verdict.value
+    console.print(f"{prefix}: {detail}")
+
+
+def _print_eval_summary(summary: GroupSummary) -> None:
+    console.print(
+        f"runs {summary.runs} (fault {summary.fault_runs}, "
+        f"clean {summary.clean_runs}) | "
+        f"agent {_fmt_pct(summary.agent_accuracy)} | "
+        f"exact {_fmt_pct(summary.exact_step_accuracy)} | "
+        f"within-1 {_fmt_pct(summary.within_1_step_accuracy)} | "
+        f"mode F1 {_fmt_pct(summary.error_mode_macro_f1)} | "
+        f"joint {_fmt_pct(summary.joint_accuracy)} | "
+        f"false alarm {_fmt_pct(summary.false_alarm_rate)} | "
+        f"abstain {_fmt_pct(summary.abstention_rate)}"
+    )
+    if summary.model == "stub":
+        console.print(
+            "[yellow]note:[/] model=stub is the offline demo judge, "
+            "not a real model."
+        )
+
+
+def _fmt_pct(value: float | None) -> str:
+    if value is None:
+        return "n/a"
+    return f"{100.0 * value:.1f}%"
 
 
 def _resolve_config(mode: str) -> ConfigName:

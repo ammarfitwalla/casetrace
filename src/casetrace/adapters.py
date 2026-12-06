@@ -7,6 +7,7 @@ objects, or JSONL with one object per line. Benchmark-specific adapters
 
 from __future__ import annotations
 
+import importlib.resources
 import json
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,9 @@ from typing import Any
 from pydantic import ValidationError
 
 from .schemas import Trajectory
+
+CONTROLLED_DATASET = "controlled_mixed"
+CONTROLLED_SUITE_FILE = "controlled_mixed.jsonl"
 
 
 class AdapterError(ValueError):
@@ -79,6 +83,16 @@ def load_trajectory(path: str | Path) -> Trajectory:
     return load_trajectories(path)[0]
 
 
+def load_controlled_suite() -> list[Trajectory]:
+    """Load the bundled 40-trace controlled fault/clean suite."""
+
+    resource = importlib.resources.files("casetrace").joinpath(
+        "data", CONTROLLED_SUITE_FILE
+    )
+    with importlib.resources.as_file(resource) as path:
+        return load_trajectories(path)
+
+
 def _require_object(value: Any) -> Trajectory:
     if not isinstance(value, dict):
         raise AdapterError(f"expected a JSON object, got {type(value).__name__}")
@@ -86,7 +100,10 @@ def _require_object(value: Any) -> Trajectory:
 
 
 __all__ = [
+    "CONTROLLED_DATASET",
+    "CONTROLLED_SUITE_FILE",
     "AdapterError",
+    "load_controlled_suite",
     "load_trajectories",
     "load_trajectory",
     "parse_trajectory",
