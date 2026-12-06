@@ -11,7 +11,7 @@ from .attributor import AttributionResult, StructureFirstAttributor
 from .baselines import AllAtOnceJudge
 from .providers.base import Provider
 from .runlog import append_run_log, build_run_log
-from .schemas import ConfigName, Trajectory
+from .schemas import ConfigName, RunLog, Trajectory
 
 ProgressCallback = Callable[[int, int, Trajectory, AttributionResult | None], None]
 """Called as ``(position, total, trajectory, result)``; ``result`` is ``None``
@@ -25,6 +25,8 @@ class EvalOutcome:
     processed: int
     skipped: int
     written: int
+    run_logs: tuple[RunLog, ...] = ()
+    """Run logs produced by this call. Skipped runs are not included."""
 
 
 def make_judge(
@@ -71,31 +73,38 @@ def run_evaluation(
     config: ConfigName,
     provider: Provider | None,
     model: str,
-    out: str | Path,
+    out: str | Path | None,
     resume: bool = True,
     overwrite: bool = False,
     progress: ProgressCallback | None = None,
 ) -> EvalOutcome:
-    """Attribute every trajectory and append protocol-shaped run logs.
+    """Attribute every trajectory and optionally append protocol-shaped logs.
 
-    The output is append-only by default. With ``resume=True`` any
-    ``(run_id, model)`` pair already in ``out`` is skipped, which makes a
-    long real-provider run restartable. ``overwrite=True`` truncates ``out``
-    first and takes precedence over ``resume``.
+    With ``out=None`` the run is fully in memory and the produced logs are
+    returned on :attr:`EvalOutcome.run_logs`. When ``out`` is a path the output
+    is append-only by default. With ``resume=True`` any ``(run_id, model)``
+    pair already in ``out`` is skipped, which makes a long real-provider run
+    restartable. ``overwrite=True`` truncates ``out`` first and takes precedence
+    over ``resume``.
     """
 
-    destination = Path(out)
-    if overwrite:
+    destination = Path(out) if out is not None else None
+    if destination is not None and overwrite:
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text("", encoding="utf-8")
 
-    existing = existing_run_keys(destination) if resume and not overwrite else set()
+    existing = (
+        existing_run_keys(destination)
+        if destination is not None and resume and not overwrite
+        else set()
+    )
     judge = make_judge(config, provider)
 
     processed = 0
     skipped = 0
     written = 0
     total = len(trajectories)
+    run_logs: list[RunLog] = []
 
     for position, trajectory in enumerate(trajectories, start=1):
         processed += 1
@@ -108,12 +117,19 @@ def run_evaluation(
 
         result = judge.attribute(trajectory)
         run_log = build_run_log(trajectory, config, result, model=model, run_id=run_id)
-        append_run_log(destination, run_log)
+        if destination is not None:
+            append_run_log(destination, run_log)
+        run_logs.append(run_log)
         written += 1
         if progress is not None:
             progress(position, total, trajectory, result)
 
-    return EvalOutcome(processed=processed, skipped=skipped, written=written)
+    return EvalOutcome(
+        processed=processed,
+        skipped=skipped,
+        written=written,
+        run_logs=tuple(run_logs),
+    )
 
 
 __all__ = [

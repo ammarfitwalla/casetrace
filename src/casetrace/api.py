@@ -1,0 +1,447 @@
+"""Stable Python API for embedding CaseTrace in application code.
+
+The CLI is a thin wrapper over these functions. Import them from the top-level
+package::
+
+    from casetrace import attribute, evaluate, build_report
+
+Submodules remain available for advanced use, but the names exported from
+``casetrace`` are the documented, stable surface.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .adapters import (
+    load_controlled_suite,
+    load_trajectories,
+    load_trajectory,
+    parse_trajectory,
+)
+from .attributor import AttributionResult
+from .eval import EvalOutcome, ProgressCallback, make_judge, run_evaluation
+from .graph import DependencyGraph
+from .providers import create_provider
+from .providers.base import Provider
+from .report import GroupSummary, build_report_markdown, load_run_logs, summarize
+from .runlog import append_run_log, build_run_log
+from .schemas import ConfigName, RunLog, Trajectory, Verdict
+
+TraceSource = Trajectory | Mapping[str, Any] | str | Path
+"""A normalized trajectory, a decoded JSON object, or a path to JSON/JSONL."""
+
+DatasetSource = str | Path | Trajectory | Sequence[Trajectory]
+"""A named dataset, a JSON/JSONL path, one trajectory, or a trajectory list."""
+
+ReportSource = str | Path | Sequence[str | Path]
+"""A run-log file, directory, or sequence of files/directories."""
+
+_SUPPORTED_CONFIGS: dict[str, ConfigName] = {
+    "structure_first": ConfigName.STRUCTURE_FIRST,
+    "all_at_once": ConfigName.ALL_AT_ONCE,
+}
+
+_NAMED_DATASETS: dict[str, Callable[[], list[Trajectory]]] = {
+    "controlled_mixed": load_controlled_suite,
+}
+
+_UNAVAILABLE_DATASETS = {
+    "whowhen_v1_algo",
+    "whowhen_v1_handcrafted",
+    "whowhen_pro_heldout",
+}
+
+
+@dataclass(frozen=True)
+class Attribution:
+    """One trace, its verdict, and the optional run log that was written."""
+
+    trajectory: Trajectory
+    config: ConfigName
+    model: str
+    result: AttributionResult
+    run_log: RunLog | None = None
+
+    @property
+    def verdict(self) -> Verdict:
+        """The validated judge verdict."""
+
+        return self.result.verdict
+
+    @property
+    def graph(self) -> DependencyGraph:
+        """The deterministic handoff/tool-dependency graph."""
+
+        return self.result.graph
+
+    @property
+    def original_tokens(self) -> int:
+        """Tokens in the unpruned rendered context."""
+
+        return self.result.original_tokens
+
+    @property
+    def pruned_tokens(self) -> int:
+        """Tokens in the pruned rendered context."""
+
+        return self.result.pruned_tokens
+
+    @property
+    def saved_tokens(self) -> int:
+        """Tokens removed by pruning."""
+
+        return self.result.saved_tokens
+
+    @property
+    def reduction_pct(self) -> float:
+        """Percentage of context tokens removed by pruning."""
+
+        return self.result.reduction_pct
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-ready representation of the attribution."""
+
+        payload: dict[str, Any] = {
+            "trace_id": self.trajectory.id,
+            "dataset": self.trajectory.dataset,
+            "config": self.config.value,
+            "model": self.model,
+            "verdict": self.verdict.model_dump(mode="json"),
+            "graph": self.graph.to_dict(),
+            "tokens": {
+                "original": self.original_tokens,
+                "pruned": self.pruned_tokens,
+                "saved": self.saved_tokens,
+                "reduction_pct": round(self.reduction_pct, 1),
+            },
+            "systems_cost": {
+                "llm_calls": self.result.llm_calls,
+                "input_tokens": self.result.input_tokens,
+                "output_tokens": self.result.output_tokens,
+                "latency_ms": self.result.latency_ms,
+            },
+        }
+        if self.run_log is not None:
+            payload["run_log"] = self.run_log.model_dump(mode="json")
+        return payload
+
+    def to_json(self, *, indent: int | None = 2) -> str:
+        """Serialize :meth:`to_dict` to JSON."""
+
+        return json.dumps(self.to_dict(), indent=indent)
+
+
+@dataclass(frozen=True)
+class Evaluation:
+    """A batch evaluation plus its aggregated summaries."""
+
+    dataset: str
+    config: ConfigName
+    model: str
+    out: Path | None
+    outcome: EvalOutcome
+    run_logs: tuple[RunLog, ...]
+    overall: tuple[GroupSummary, ...]
+    by_token_bucket: tuple[GroupSummary, ...]
+
+    @property
+    def summary(self) -> GroupSummary | None:
+        """The overall summary, or ``None`` for an empty run."""
+
+        return self.overall[0] if self.overall else None
+
+    def markdown(self) -> str:
+        """Render the same Markdown report as ``casetrace report``."""
+
+        return build_report_markdown(self.run_logs)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-ready representation of the evaluation."""
+
+        return {
+            "dataset": self.dataset,
+            "config": self.config.value,
+            "model": self.model,
+            "out": str(self.out) if self.out is not None else None,
+            "processed": self.outcome.processed,
+            "skipped": self.outcome.skipped,
+            "written": self.outcome.written,
+            "overall": [item.model_dump(mode="json") for item in self.overall],
+            "by_token_bucket": [
+                item.model_dump(mode="json") for item in self.by_token_bucket
+            ],
+        }
+
+    def to_json(self, *, indent: int | None = 2) -> str:
+        """Serialize :meth:`to_dict` to JSON."""
+
+        return json.dumps(self.to_dict(), indent=indent)
+
+
+def attribute(
+    source: TraceSource,
+    *,
+    config: ConfigName | str = ConfigName.STRUCTURE_FIRST,
+    provider: Provider | str | None = "stub",
+    model: str | None = None,
+    out: str | Path | None = None,
+) -> Attribution:
+    """Attribute one trace to an agent, step, and error mode.
+
+    Args:
+        source: A :class:`Trajectory`, a decoded JSON object, or a path to a
+            JSON/JSONL file.
+        config: ``structure_first`` (default) or ``all_at_once``.
+        provider: ``stub`` (default, offline), a provider name, a
+            :class:`Provider` instance, or ``None`` for the stub.
+        model: Optional model label for run logs. Defaults to the provider's
+            model, or ``stub`` for the offline judge.
+        out: Optional JSONL path. When given, one protocol-shaped run log is
+            appended and exposed as :attr:`Attribution.run_log`.
+
+    Returns:
+        An :class:`Attribution` with the verdict, graph, token accounting,
+        and optional run log.
+
+    Raises:
+        AdapterError: The source cannot be read or validated.
+        ProviderError: The provider is unknown or misconfigured.
+        ValueError: The config is unsupported.
+    """
+
+    trajectory = _coerce_trajectory(source)
+    config_value = _resolve_config(config)
+    resolved, model_label = _resolve_provider(provider, model)
+    judge = make_judge(config_value, resolved)
+    result = judge.attribute(trajectory)
+
+    run_log: RunLog | None = None
+    if out is not None:
+        run_log = build_run_log(trajectory, config_value, result, model=model_label)
+        append_run_log(out, run_log)
+
+    return Attribution(
+        trajectory=trajectory,
+        config=config_value,
+        model=model_label,
+        result=result,
+        run_log=run_log,
+    )
+
+
+def evaluate(
+    source: DatasetSource,
+    *,
+    config: ConfigName | str = ConfigName.STRUCTURE_FIRST,
+    provider: Provider | str | None = "stub",
+    model: str | None = None,
+    out: str | Path | None = None,
+    limit: int | None = None,
+    resume: bool = True,
+    overwrite: bool = False,
+    progress: ProgressCallback | None = None,
+) -> Evaluation:
+    """Batch-evaluate a dataset and return aggregated summaries.
+
+    Args:
+        source: ``"controlled_mixed"``, a JSON/JSONL path, one
+            :class:`Trajectory`, or a sequence of trajectories.
+        config: ``structure_first`` (default) or ``all_at_once``.
+        provider: ``stub`` (default, offline), a provider name, a
+            :class:`Provider` instance, or ``None`` for the stub.
+        model: Optional model label for run logs. Defaults to the provider's
+            model, or ``stub`` for the offline judge.
+        out: Optional JSONL path. When given, logs are appended and the run is
+            resumable. When omitted, evaluation stays in memory.
+        limit: Evaluate only the first ``N`` traces.
+        resume: Skip ``(run_id, model)`` pairs already present in ``out``.
+        overwrite: Truncate ``out`` before running. Takes precedence over
+            ``resume``. Only meaningful when ``out`` is given.
+        progress: Optional callback called as
+            ``(position, total, trajectory, result_or_none)``.
+
+    Returns:
+        An :class:`Evaluation` with run logs and overall/per-bucket summaries.
+
+    Raises:
+        AdapterError: The dataset path cannot be read or validated.
+        ProviderError: The provider is unknown or misconfigured.
+        ValueError: The dataset name, config, or limit is invalid.
+    """
+
+    dataset_name, trajectories = _resolve_dataset(source)
+    if limit is not None:
+        if limit <= 0:
+            raise ValueError("limit must be a positive integer")
+        trajectories = trajectories[:limit]
+    if not trajectories:
+        raise ValueError("the selected dataset is empty")
+
+    config_value = _resolve_config(config)
+    resolved, model_label = _resolve_provider(provider, model)
+
+    outcome = run_evaluation(
+        trajectories,
+        config=config_value,
+        provider=resolved,
+        model=model_label,
+        out=out,
+        resume=resume,
+        overwrite=overwrite,
+        progress=progress,
+    )
+
+    if out is not None:
+        run_ids = {
+            f"{trajectory.id}:{config_value.value}" for trajectory in trajectories
+        }
+        run_logs = tuple(
+            run_log
+            for run_log in load_run_logs(out)
+            if run_log.run_id in run_ids and run_log.model == model_label
+        )
+    else:
+        run_logs = outcome.run_logs
+
+    return Evaluation(
+        dataset=dataset_name,
+        config=config_value,
+        model=model_label,
+        out=Path(out) if out is not None else None,
+        outcome=outcome,
+        run_logs=run_logs,
+        overall=tuple(summarize(run_logs, by_bucket=False)),
+        by_token_bucket=tuple(summarize(run_logs, by_bucket=True)),
+    )
+
+
+def build_report(
+    inputs: ReportSource,
+    *,
+    out: str | Path | None = None,
+) -> str:
+    """Build the Markdown results report from committed run logs.
+
+    Args:
+        inputs: A run-log JSONL file, a directory searched recursively for
+            ``*.jsonl``, or a sequence of files/directories.
+        out: Optional path to also write the Markdown report.
+
+    Returns:
+        The Markdown report.
+
+    Raises:
+        ValueError: No readable run logs were found.
+        OSError: A path cannot be read or written.
+    """
+
+    run_logs = load_run_logs(inputs)
+    if not run_logs:
+        raise ValueError("no run logs found")
+
+    markdown = build_report_markdown(run_logs)
+    if out is not None:
+        destination = Path(out)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(markdown, encoding="utf-8")
+    return markdown
+
+
+def _coerce_trajectory(source: TraceSource) -> Trajectory:
+    if isinstance(source, Trajectory):
+        return source
+    if isinstance(source, Mapping):
+        return parse_trajectory(dict(source))
+    if isinstance(source, (str, Path)):
+        return load_trajectory(source)
+    raise TypeError(
+        "unsupported trace source "
+        f"{type(source).__name__}; expected Trajectory, mapping, or path"
+    )
+
+
+def _resolve_dataset(source: DatasetSource) -> tuple[str, list[Trajectory]]:
+    if isinstance(source, Trajectory):
+        return source.dataset, [source]
+
+    if isinstance(source, str):
+        key = source.strip().lower()
+        loader = _NAMED_DATASETS.get(key)
+        if loader is not None:
+            return key, loader()
+        if key == "generic_jsonl":
+            raise ValueError(
+                "'generic_jsonl' is a CLI label; pass a JSONL path or a list "
+                "of Trajectory objects instead"
+            )
+        if key in _UNAVAILABLE_DATASETS:
+            raise ValueError(
+                f"dataset {source!r} is not available in this release; pass a "
+                "JSONL path or a list of Trajectory objects"
+            )
+        loaded = load_trajectories(source)
+        return _dataset_label(loaded, Path(source).stem), loaded
+
+    if isinstance(source, Path):
+        loaded = load_trajectories(source)
+        return _dataset_label(loaded, source.stem), loaded
+
+    if isinstance(source, Sequence) and not isinstance(source, str):
+        loaded = list(source)
+        if not all(isinstance(item, Trajectory) for item in loaded):
+            raise TypeError("dataset sequence must contain only Trajectory objects")
+        return _dataset_label(loaded, "dataset"), loaded
+
+    raise TypeError(f"unsupported dataset source {type(source).__name__}")
+
+
+def _dataset_label(trajectories: Sequence[Trajectory], fallback: str) -> str:
+    names = {trajectory.dataset for trajectory in trajectories}
+    if not names:
+        return fallback
+    if len(names) == 1:
+        return next(iter(names))
+    return "mixed"
+
+
+def _resolve_config(config: ConfigName | str) -> ConfigName:
+    key = config.value if isinstance(config, ConfigName) else config.strip().lower()
+    resolved = _SUPPORTED_CONFIGS.get(key)
+    if resolved is None:
+        supported = ", ".join(sorted(_SUPPORTED_CONFIGS))
+        raise ValueError(
+            f"unsupported mode/config {config!r}; this release supports {supported}"
+        )
+    return resolved
+
+
+def _resolve_provider(
+    provider: Provider | str | None, model: str | None
+) -> tuple[Provider | None, str]:
+    if provider is None:
+        return None, model or "stub"
+
+    if isinstance(provider, str):
+        key = provider.strip().lower()
+        if key in {"stub", "none", "offline"}:
+            return None, model or "stub"
+        resolved = create_provider(key, model)
+        if resolved is None:
+            return None, model or key
+        return resolved, model or resolved.model
+
+    return provider, model or provider.model
+
+
+__all__ = [
+    "Attribution",
+    "Evaluation",
+    "attribute",
+    "build_report",
+    "evaluate",
+]

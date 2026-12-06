@@ -12,13 +12,14 @@ dependencies, prunes unreferenced noise, and then asks a structured judge:
 It can also answer **NO_FAULT** on healthy runs and **ABSTAIN** when the
 evidence is insufficient.
 
-> **Status: v0.2.0.** This release adds a deterministic 40-trace controlled
-> suite (30 injected faults + 10 clean runs), resumable batch evaluation
-> (`casetrace eval`), and Markdown/JSON reporting (`casetrace report`). Public
-> benchmark reproduction on Who&When and Who&When Pro is still **not** part of
-> this release — see [Scope](#scope-of-v020). No benchmark numbers are claimed
-> yet. The project framing is engineering and evaluation quality, not research
-> novelty.
+> **Status: v0.3.0.** This release adds a documented Python API
+> (`attribute`, `evaluate`, `build_report`) that shares the CLI's config,
+> provider, dataset, run-log, and reporting code. It builds on the v0.2.0
+> deterministic 40-trace controlled suite, resumable batch evaluation, and
+> Markdown/JSON reporting. Public benchmark reproduction on Who&When and
+> Who&When Pro is still **not** part of this release — see
+> [Scope](#scope-of-v030). No benchmark numbers are claimed yet. The project
+> framing is engineering and evaluation quality, not research novelty.
 
 For the plain-language overview see [`project_overview.md`](project_overview.md).
 For the frozen evaluation contract see
@@ -108,6 +109,68 @@ uv run casetrace demo
 uv run pytest
 ```
 
+## Python API
+
+The CLI is a thin wrapper around a supported Python API. Import the documented
+names from the top-level package:
+
+```python
+from casetrace import attribute, build_report, evaluate
+```
+
+Attribute one trace and keep the result in memory:
+
+```python
+from casetrace import attribute
+
+attribution = attribute("path/to/trace.jsonl")  # offline stub, no network
+print(attribution.verdict.verdict)              # FAULT / NO_FAULT / ABSTAIN
+print(attribution.verdict.agent, attribution.verdict.step)
+print(attribution.pruned_tokens, attribution.original_tokens)
+print(attribution.to_json())                    # JSON-ready result
+```
+
+Pass `out=` to append the same protocol-shaped run log the CLI writes:
+
+```python
+attribution = attribute(
+    "path/to/trace.jsonl",
+    config="structure_first",
+    out="results/runs.jsonl",
+)
+assert attribution.run_log is not None
+```
+
+Batch-evaluate a dataset. Without `out=`, nothing is written:
+
+```python
+from casetrace import evaluate
+
+evaluation = evaluate("controlled_mixed")
+summary = evaluation.summary
+assert summary is not None
+print(summary.runs, summary.exact_step_accuracy)
+print(evaluation.markdown())
+```
+
+Persist and resume a run, then build a report:
+
+```python
+from casetrace import build_report, evaluate
+
+evaluation = evaluate("controlled_mixed", out="results/controlled.jsonl")
+print(evaluation.outcome.written, evaluation.outcome.skipped)
+
+markdown = build_report("results/controlled.jsonl", out="results/controlled.md")
+```
+
+`attribute` accepts a `Trajectory`, a decoded JSON object, or a JSON/JSONL path.
+`evaluate` also accepts `"controlled_mixed"`, a path, or a sequence of
+`Trajectory` objects. See [`docs/python_api.md`](docs/python_api.md) for full
+signatures, result properties, error handling, and custom providers. Runnable
+examples live in [`examples/python_api.py`](examples/python_api.py) and
+[`examples/evaluate_suite.py`](examples/evaluate_suite.py).
+
 ## How it works
 
 ```
@@ -168,7 +231,7 @@ metric scoring; a real judge never sees it.
 | `casetrace version` | Print the installed version. |
 
 `--provider stub` is the default and is deterministic. Real providers are
-**experimental** in v0.2.0 and are not exercised by CI.
+**experimental** in v0.3.0 and are not exercised by CI.
 
 ## Controlled suite
 
@@ -191,7 +254,7 @@ protocol (`run_id`, `dataset`, `config`, `model`, `trace_*`, `ground_truth`,
 `prediction`, `metrics`, `systems_cost`). Metrics include agent match, exact and
 within-1 step match, error-mode match, joint match, false alarm, and abstention.
 
-## Scope of v0.2.0
+## Scope of v0.3.0
 
 Included:
 
@@ -202,6 +265,8 @@ Included:
 - Metrics and protocol-shaped run logs.
 - Deterministic 40-trace controlled fault/clean suite.
 - Resumable batch evaluation (`eval`) and Markdown/JSON reporting (`report`).
+- Documented Python API: `attribute`, `evaluate`, `build_report`, plus the
+  stable schema/result types.
 - `graph`, `analyze`, `eval`, `report`, `demo`, `version` CLI commands.
 
 Deferred to later releases:
@@ -210,6 +275,7 @@ Deferred to later releases:
 - Published benchmark numbers.
 - Calibrated abstention and split-conformal ablation.
 - `binary_search` and `step_by_step` baselines.
+- Live trace recording and framework-specific adapters.
 
 ## Limitations
 
@@ -223,7 +289,7 @@ Deferred to later releases:
 - **Token counts are estimates** (~4 characters/token) unless the optional
   `[tokens]` extra is installed. README and CLI output label them as token
   counts, not exact tokenizer totals, unless `tiktoken` is active.
-- **No benchmark numbers in v0.2.0.** Published Who&When/Pro results are
+- **No benchmark numbers in v0.3.0.** Published Who&When/Pro results are
   planned; none are claimed here.
 - **Real providers are experimental.** They share one JSON-parsing path and are
   not run in CI because that would require live keys and network access.
@@ -248,6 +314,8 @@ uv run mypy src
 uv run pytest
 uv run casetrace demo
 uv run casetrace graph examples/sample_fault_trace.jsonl
+uv run python examples/python_api.py
+uv run python examples/evaluate_suite.py
 uv run casetrace eval --dataset controlled_mixed --provider stub --out results/demo.jsonl
 uv run casetrace report --input results/demo.jsonl
 ```

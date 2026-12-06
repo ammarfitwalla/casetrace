@@ -13,15 +13,18 @@ from rich.panel import Panel
 from rich.table import Table
 
 from . import __version__
-from .adapters import (
-    AdapterError,
-    load_controlled_suite,
-    load_trajectories,
-    load_trajectory,
+from .adapters import AdapterError, load_trajectory
+from .api import (
+    Attribution,
+    build_report,
 )
-from .attributor import AttributionError, AttributionResult, StructureFirstAttributor
-from .baselines import AllAtOnceJudge
-from .eval import run_evaluation
+from .api import (
+    attribute as attribute_trace,
+)
+from .api import (
+    evaluate as evaluate_traces,
+)
+from .attributor import AttributionError, AttributionResult
 from .graph import (
     DependencyGraph,
     PruneResult,
@@ -29,10 +32,8 @@ from .graph import (
     prune_trajectory,
     step_tokens,
 )
-from .providers import create_provider
-from .providers.base import Provider, ProviderError
-from .report import GroupSummary, build_report_markdown, load_run_logs, summarize
-from .runlog import append_run_log, build_run_log
+from .providers.base import ProviderError
+from .report import GroupSummary, load_run_logs, summarize
 from .schemas import ConfigName, RunLog, Step, Trajectory, VerdictType
 
 app = typer.Typer(
@@ -42,11 +43,6 @@ app = typer.Typer(
 )
 console = Console()
 err_console = Console(stderr=True)
-
-_SUPPORTED_MODES: dict[str, ConfigName] = {
-    "structure_first": ConfigName.STRUCTURE_FIRST,
-    "all_at_once": ConfigName.ALL_AT_ONCE,
-}
 
 _SAMPLE_TRACES: dict[str, str] = {
     "fault": "sample_fault_trace.jsonl",
@@ -126,15 +122,18 @@ def analyze(
 ) -> None:
     """Attribute one trace to an agent, step, and error mode."""
 
-    trajectory = _load_trajectory(trace)
-    config = _resolve_config(mode)
-    _run_analysis(
-        trajectory,
-        config=config,
-        provider_name=provider,
+    attribution = _attribute_trace(
+        trace,
+        config=mode,
+        provider=provider,
         model=model,
         out=out,
+    )
+    _emit_attribution(
+        attribution,
+        out=out,
         as_json=as_json,
+        include_graph=False,
     )
 
 
@@ -192,51 +191,46 @@ def eval_command(
 ) -> None:
     """Run a batch evaluation and append protocol-shaped run logs."""
 
-    config_value = _resolve_config(config)
-    resolved = _resolve_provider(provider, model)
-    model_label = model or (provider if resolved is None else resolved.model)
-    dataset_name, trajectories = _resolve_eval_dataset(dataset, traces)
-
-    if limit is not None:
-        if limit <= 0:
-            _fail("--limit must be a positive integer")
-        trajectories = trajectories[:limit]
-    if not trajectories:
-        _fail("the selected dataset is empty")
+    key = dataset.strip().lower()
+    source: str | Path
+    if key == "controlled_mixed":
+        source = "controlled_mixed"
+        dataset_name = "controlled_mixed"
+    elif key in {"generic_jsonl", "jsonl"}:
+        if traces is None:
+            _fail("--traces PATH is required when --dataset generic_jsonl")
+        source = traces
+        dataset_name = "generic_jsonl"
+    else:
+        _fail(
+            f"dataset {dataset!r} is not available in this release; "
+            "use controlled_mixed or generic_jsonl"
+        )
 
     try:
-        outcome = run_evaluation(
-            trajectories,
-            config=config_value,
-            provider=resolved,
-            model=model_label,
+        evaluation = evaluate_traces(
+            source,
+            config=config,
+            provider=provider,
+            model=model,
             out=out,
+            limit=limit,
             resume=resume,
             overwrite=overwrite,
             progress=None if as_json else _print_eval_progress,
         )
-    except (ProviderError, AttributionError) as exc:
+    except (AttributionError, ProviderError, ValueError) as exc:
         _fail(str(exc))
 
-    run_ids = {
-        f"{trajectory.id}:{config_value.value}" for trajectory in trajectories
-    }
-    current = [
-        run_log
-        for run_log in _load_run_logs(out)
-        if run_log.run_id in run_ids and run_log.model == model_label
-    ]
-    summaries = summarize(current)
-    overall = summaries[0] if summaries else None
-
+    overall = evaluation.summary
     if as_json:
         payload = {
             "dataset": dataset_name,
-            "config": config_value.value,
-            "model": model_label,
-            "processed": outcome.processed,
-            "skipped": outcome.skipped,
-            "written": outcome.written,
+            "config": evaluation.config.value,
+            "model": evaluation.model,
+            "processed": evaluation.outcome.processed,
+            "skipped": evaluation.outcome.skipped,
+            "written": evaluation.outcome.written,
             "out": str(out),
             "summary": overall.model_dump(mode="json") if overall else None,
         }
@@ -244,8 +238,8 @@ def eval_command(
         return
 
     console.print(
-        f"evaluated {outcome.processed} traces for {dataset_name}: "
-        f"wrote {outcome.written}, skipped {outcome.skipped} -> {out}"
+        f"evaluated {evaluation.outcome.processed} traces for {dataset_name}: "
+        f"wrote {evaluation.outcome.written}, skipped {evaluation.outcome.skipped} -> {out}"
     )
     if overall is not None:
         _print_eval_summary(overall)
@@ -268,11 +262,10 @@ def report_command(
 ) -> None:
     """Build Markdown or JSON summary tables from committed run logs."""
 
-    run_logs = _load_run_logs(input)
-    if not run_logs:
-        _fail(f"no run logs found under {input}")
-
     if as_json:
+        run_logs = _load_run_logs(input)
+        if not run_logs:
+            _fail(f"no run logs found under {input}")
         payload = {
             "overall": [
                 summary.model_dump(mode="json")
@@ -286,10 +279,12 @@ def report_command(
         typer.echo(json.dumps(payload, indent=2))
         return
 
-    markdown = build_report_markdown(run_logs)
+    try:
+        markdown = build_report(input, out=out)
+    except (OSError, ValueError) as exc:
+        _fail(str(exc))
+
     if out is not None:
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(markdown, encoding="utf-8")
         console.print(f"wrote report to {out}")
         return
     typer.echo(markdown, nl=False)
@@ -316,27 +311,22 @@ def demo(
         trajectory = _load_trajectory(path)
 
     if as_json:
-        _run_analysis(
+        attribution = _attribute_trace(
             trajectory,
             config=ConfigName.STRUCTURE_FIRST,
-            provider_name="stub",
-            model=None,
-            out=None,
-            as_json=True,
-            include_graph=True,
+            provider="stub",
         )
+        _emit_attribution(attribution, out=None, as_json=True, include_graph=True)
         return
 
     console.print(f"[bold]CaseTrace demo[/] - offline stub on {filename}")
     _render_graph(trajectory, build_graph(trajectory), prune_trajectory(trajectory))
-    _run_analysis(
+    attribution = _attribute_trace(
         trajectory,
         config=ConfigName.STRUCTURE_FIRST,
-        provider_name="stub",
-        model=None,
-        out=None,
-        as_json=False,
+        provider="stub",
     )
+    _emit_attribution(attribution, out=None, as_json=False, include_graph=False)
 
 
 @app.command()
@@ -346,56 +336,56 @@ def version() -> None:
     typer.echo(f"casetrace {__version__}")
 
 
-def _run_analysis(
-    trajectory: Trajectory,
+def _attribute_trace(
+    trace: Trajectory | Path,
     *,
-    config: ConfigName,
-    provider_name: str,
-    model: str | None,
-    out: Path | None,
-    as_json: bool,
-    include_graph: bool = False,
-) -> None:
-    resolved = _resolve_provider(provider_name, model)
-    model_label = model or (provider_name if resolved is None else resolved.model)
-
-    judge: StructureFirstAttributor | AllAtOnceJudge
-    if config is ConfigName.STRUCTURE_FIRST:
-        judge = StructureFirstAttributor(resolved)
-    else:
-        judge = AllAtOnceJudge(resolved)
-
+    config: ConfigName | str,
+    provider: str,
+    model: str | None = None,
+    out: Path | None = None,
+) -> Attribution:
     try:
-        result = judge.attribute(trajectory)
-    except (ProviderError, AttributionError) as exc:
+        return attribute_trace(
+            trace,
+            config=config,
+            provider=provider,
+            model=model,
+            out=out,
+        )
+    except (AttributionError, ProviderError, ValueError) as exc:
         _fail(str(exc))
 
-    if out is not None:
-        run_log = build_run_log(trajectory, config, result, model=model_label)
-        destination = append_run_log(out, run_log)
-        if not as_json:
-            console.print(f"wrote run log to {destination}")
+
+def _emit_attribution(
+    attribution: Attribution,
+    *,
+    out: Path | None,
+    as_json: bool,
+    include_graph: bool,
+) -> None:
+    if out is not None and not as_json:
+        console.print(f"wrote run log to {out}")
 
     if as_json:
         payload: dict[str, object] = {
-            "trace_id": trajectory.id,
-            "config": config.value,
-            "model": model_label,
-            "verdict": result.verdict.model_dump(mode="json"),
-            "tokens": _token_payload(result),
+            "trace_id": attribution.trajectory.id,
+            "config": attribution.config.value,
+            "model": attribution.model,
+            "verdict": attribution.verdict.model_dump(mode="json"),
+            "tokens": _token_payload(attribution.result),
             "systems_cost": {
-                "llm_calls": result.llm_calls,
-                "input_tokens": result.input_tokens,
-                "output_tokens": result.output_tokens,
-                "latency_ms": result.latency_ms,
+                "llm_calls": attribution.result.llm_calls,
+                "input_tokens": attribution.result.input_tokens,
+                "output_tokens": attribution.result.output_tokens,
+                "latency_ms": attribution.result.latency_ms,
             },
         }
         if include_graph:
-            payload["graph"] = result.graph.to_dict()
+            payload["graph"] = attribution.graph.to_dict()
         typer.echo(json.dumps(payload, indent=2))
         return
 
-    _print_result(result)
+    _print_result(attribution.result)
 
 
 def _render_graph(
@@ -470,25 +460,6 @@ def _load_run_logs(path: Path) -> list[RunLog]:
         _fail(str(exc))
 
 
-def _resolve_eval_dataset(
-    dataset: str, traces: Path | None
-) -> tuple[str, list[Trajectory]]:
-    key = dataset.strip().lower()
-    if key == "controlled_mixed":
-        return "controlled_mixed", load_controlled_suite()
-    if key in {"generic_jsonl", "jsonl"}:
-        if traces is None:
-            _fail("--traces PATH is required when --dataset generic_jsonl")
-        try:
-            return "generic_jsonl", load_trajectories(traces)
-        except (AdapterError, OSError) as exc:
-            _fail(str(exc))
-    _fail(
-        f"dataset {dataset!r} is not available in this release; "
-        "use controlled_mixed or generic_jsonl"
-    )
-
-
 def _print_eval_progress(
     position: int,
     total: int,
@@ -530,23 +501,6 @@ def _fmt_pct(value: float | None) -> str:
     if value is None:
         return "n/a"
     return f"{100.0 * value:.1f}%"
-
-
-def _resolve_config(mode: str) -> ConfigName:
-    key = mode.strip().lower()
-    if key not in _SUPPORTED_MODES:
-        _fail(
-            f"unsupported mode {mode!r}; this release supports "
-            f"{', '.join(sorted(_SUPPORTED_MODES))}"
-        )
-    return _SUPPORTED_MODES[key]
-
-
-def _resolve_provider(name: str, model: str | None) -> Provider | None:
-    try:
-        return create_provider(name, model)
-    except ProviderError as exc:
-        _fail(str(exc))
 
 
 def _kind_label(step: Step) -> str:

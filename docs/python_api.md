@@ -1,0 +1,336 @@
+# Python API
+
+CaseTrace exposes a small, stable Python surface for using attribution inside
+your own code. The CLI is a thin wrapper around this API, so both paths produce
+the same verdicts, run logs, and reports.
+
+```python
+from casetrace import attribute, build_report, evaluate
+```
+
+The names exported from the top-level `casetrace` package are the documented
+surface. Submodules such as `casetrace.graph`, `casetrace.report`, and
+`casetrace.providers` remain available for advanced use, but they may evolve
+faster.
+
+## Requirements
+
+- Python 3.11+
+- `pip install casetrace`
+- The offline `stub` judge is the default and needs no credentials or network
+  access.
+
+## Sources accepted by the API
+
+`attribute` accepts:
+
+- a validated `Trajectory` object,
+- a decoded JSON object (`Mapping[str, Any]`),
+- a path (`str` or `Path`) to a JSON object, JSON array, or JSONL file.
+
+`evaluate` accepts:
+
+- a `Trajectory`,
+- a sequence of `Trajectory` objects,
+- a JSON/JSONL path,
+- the named dataset `"controlled_mixed"`.
+
+The CLI-only label `"generic_jsonl"` is not a named dataset in the API; pass
+the actual JSON/JSONL path as the source instead.
+
+## `attribute`
+
+```python
+def attribute(
+    source: Trajectory | Mapping[str, Any] | str | Path,
+    *,
+    config: ConfigName | str = ConfigName.STRUCTURE_FIRST,
+    provider: Provider | str | None = "stub",
+    model: str | None = None,
+    out: str | Path | None = None,
+) -> Attribution: ...
+```
+
+Attribute one trace to an agent, step, and error mode.
+
+```python
+from casetrace import attribute
+
+attribution = attribute("examples/sample_fault_trace.jsonl")
+
+print(attribution.verdict.verdict)   # FAULT
+print(attribution.verdict.agent)     # tool_executor
+print(attribution.verdict.step)      # 5
+print(attribution.verdict.error_mode)
+print(attribution.verdict.evidence)
+```
+
+Key behavior:
+
+- `config="structure_first"` prunes the causal spine before judging.
+  `config="all_at_once"` sends the full context.
+- `provider="stub"` is deterministic and offline. Real providers (`"gemini"`,
+  `"openai"`, `"anthropic"`) are experimental.
+- Passing `out="path/to/runs.jsonl"` appends one protocol-shaped run log and
+  exposes it as `attribution.run_log`. Without `out`, nothing is written.
+- `model=` only changes the model label recorded in the run log. For a real
+  provider it defaults to the provider's default model.
+
+### The `Attribution` result
+
+| Member | Meaning |
+| --- | --- |
+| `.trajectory` | The validated `Trajectory` that was attributed. |
+| `.config` | The resolved `ConfigName`. |
+| `.model` | The label used in run logs (`"stub"` for the offline judge). |
+| `.verdict` | The validated `Verdict` (`verdict`, `agent`, `step`, `error_mode`, `evidence`, `confidence`). |
+| `.graph` | The deterministic handoff/tool dependency graph. |
+| `.result` | The underlying `AttributionResult`, including the rendered context. |
+| `.run_log` | The `RunLog` written by `out=`, or `None`. |
+| `.original_tokens` | Tokens in the unpruned context. |
+| `.pruned_tokens` | Tokens after pruning. |
+| `.saved_tokens` | Tokens removed. |
+| `.reduction_pct` | Percentage removed. |
+| `.to_dict()` | JSON-ready dict (includes the graph and optional run log). |
+| `.to_json()` | `json.dumps` of `.to_dict()`. |
+
+Run-log persistence:
+
+```python
+attribution = attribute(
+    "examples/sample_fault_trace.jsonl",
+    out="results/runs.jsonl",
+)
+assert attribution.run_log is not None
+```
+
+## `evaluate`
+
+```python
+def evaluate(
+    source: str | Path | Trajectory | Sequence[Trajectory],
+    *,
+    config: ConfigName | str = ConfigName.STRUCTURE_FIRST,
+    provider: Provider | str | None = "stub",
+    model: str | None = None,
+    out: str | Path | None = None,
+    limit: int | None = None,
+    resume: bool = True,
+    overwrite: bool = False,
+    progress: ProgressCallback | None = None,
+) -> Evaluation: ...
+```
+
+Batch-evaluate a dataset and aggregate the run logs.
+
+In-memory evaluation (no files written):
+
+```python
+from casetrace import evaluate, load_controlled_suite
+
+suite = load_controlled_suite()
+evaluation = evaluate(suite)
+
+summary = evaluation.summary
+assert summary is not None
+print(summary.runs, summary.fault_runs, summary.clean_runs)
+print(summary.exact_step_accuracy)
+```
+
+Persisted, resumable evaluation:
+
+```python
+evaluation = evaluate(
+    "controlled_mixed",
+    out="results/controlled.jsonl",
+    limit=5,
+)
+
+# Run the rest later. The first five are skipped because resume=True.
+evaluation = evaluate(
+    "controlled_mixed",
+    out="results/controlled.jsonl",
+)
+print(evaluation.outcome.processed)  # 40
+print(evaluation.outcome.written)    # 35 on the second call
+print(evaluation.outcome.skipped)    # 5
+```
+
+Key behavior:
+
+- With `out=None`, evaluation is in memory and `evaluation.run_logs` contains
+  every generated log.
+- With `out=...`, logs are appended. `resume=True` skips any
+  `(run_id, model)` pair already present in the file. `overwrite=True`
+  truncates the file first and takes precedence over `resume`.
+- `limit=N` selects only the first `N` trajectories. It must be positive.
+- `progress` is called as
+  `(position, total, trajectory, result_or_none)`. `result` is `None` for a
+  skipped run.
+- `outcome.processed` counts every selected trace, including skipped ones;
+  `outcome.written` counts logs produced or appended by this call.
+
+### The `Evaluation` result
+
+| Member | Meaning |
+| --- | --- |
+| `.dataset` | A label for the selected dataset (`"controlled_mixed"`, the first trace's dataset, or `"mixed"`). |
+| `.config` | The resolved `ConfigName`. |
+| `.model` | The model label used in run logs. |
+| `.out` | The output path, or `None`. |
+| `.outcome` | `processed`, `skipped`, `written`, and the logs generated by this call. |
+| `.run_logs` | All logs for the selected run IDs and model, including resumed logs. |
+| `.summary` | The first overall `GroupSummary`, or `None`. |
+| `.overall` | All overall summaries (usually one). |
+| `.by_token_bucket` | Summaries split by the protocol token buckets. |
+| `.markdown()` | The same Markdown report as `casetrace report`. |
+| `.to_dict()` / `.to_json()` | JSON-ready summaries and counters. |
+
+`GroupSummary` includes accuracy, false-alarm, abstention, latency, token, and
+cost fields. See `casetrace.report.GroupSummary`.
+
+## `build_report`
+
+```python
+def build_report(
+    inputs: str | Path | Sequence[str | Path],
+    *,
+    out: str | Path | None = None,
+) -> str: ...
+```
+
+Load committed run logs and render the Markdown results report. `inputs` may be
+one JSONL file, a directory searched recursively for `*.jsonl`, or a sequence
+of files/directories.
+
+```python
+from casetrace import build_report
+
+markdown = build_report("results/controlled.jsonl")
+print(markdown)
+
+build_report("results", out="results/report.md")
+```
+
+The function raises `ValueError` when no run logs are found.
+
+## Building a trace in code
+
+The public schema classes are re-exported:
+
+```python
+from casetrace import Step, StepKind, StepStatus, Trajectory
+
+trace = Trajectory(
+    id="example-001",
+    dataset="my_agent",
+    steps=[
+        Step(
+            index=0,
+            agent="planner",
+            kind=StepKind.PLAN,
+            content="Fetch the price, compute the total, then verify it.",
+        ),
+        Step(
+            index=1,
+            agent="tool_executor",
+            kind=StepKind.TOOL_CALL,
+            tool_name="http_get",
+            tool_input={"url": "https://api.example.com/price"},
+        ),
+        Step(
+            index=2,
+            agent="tool_executor",
+            kind=StepKind.TOOL_RESULT,
+            tool_name="http_get",
+            tool_output='{"unit_price": 120}',
+            references=[1],
+        ),
+        Step(
+            index=3,
+            agent="verifier",
+            kind=StepKind.VERIFY,
+            content="Verified the total.",
+            references=[2],
+            status=StepStatus.ERROR,
+            error_type="arithmetic_error",
+        ),
+    ],
+    metadata={
+        "ground_truth": {
+            "is_clean": False,
+            "agent": "verifier",
+            "step": 3,
+            "error_mode": "arithmetic_error",
+        }
+    },
+)
+```
+
+`metadata.ground_truth` is used only for scoring run logs and by the offline
+stub. A real judge never receives it.
+
+## Custom providers
+
+A provider is any object with `name`, `model`, and a `complete` method. The
+`Provider` protocol is structural, so you do not need to subclass anything.
+
+```python
+from casetrace import Completion, attribute
+
+class StaticProvider:
+    name = "static"
+    model = "static-v1"
+
+    def complete(self, *, system: str, user: str) -> Completion:
+        return Completion(
+            text=(
+                '{"verdict":"NO_FAULT","agent":null,"step":null,'
+                '"error_mode":null,"evidence":"static response","confidence":0.9}'
+            ),
+            input_tokens=len(user) // 4,
+            output_tokens=20,
+        )
+
+result = attribute("examples/sample_clean_trace.jsonl", provider=StaticProvider())
+```
+
+`Completion` carries `text` plus optional `input_tokens` and `output_tokens`.
+The judge extracts the first JSON object from `text` and validates it.
+
+## Errors
+
+| Exception | Raised when |
+| --- | --- |
+| `AdapterError` (a `ValueError`) | A trace or dataset file cannot be read or validated. |
+| `ProviderError` (a `RuntimeError`) | A provider is unknown, a key is missing, or an optional SDK is not installed. |
+| `AttributionError` (a `RuntimeError`) | A real judge response cannot be parsed into a `Verdict`. |
+| `ValueError` | A config name is unsupported, the dataset is empty, `limit` is not positive, or a report has no logs. |
+| `TypeError` | A source is not a supported Python type, or a dataset sequence contains a non-`Trajectory`. |
+
+The CLI catches these and exits with code 2. Library callers should catch them
+directly.
+
+## Determinism and limits
+
+- The graph, pruning, and `stub` judge are deterministic.
+- Token counts are estimates (~4 characters/token) unless the optional
+  `casetrace[tokens]` extra is installed.
+- `stub` is a demo/test judge, not a real evaluation baseline. Reports label
+  `model=stub` rows as demo-only.
+- The bundled controlled suite is synthetic and zero-ambiguity. It exercises the
+  pipeline and does not stand in for a public benchmark.
+- No Who&When or Who&When Pro benchmark numbers are claimed in v0.3.0.
+
+## CLI parity
+
+The CLI commands map directly onto this API:
+
+| CLI | API |
+| --- | --- |
+| `casetrace analyze TRACE` | `attribute(TRACE)` |
+| `casetrace eval` | `evaluate(...)` |
+| `casetrace report` | `build_report(...)` |
+
+The CLI keeps its own defaults (for example, `casetrace eval` writes to
+`results/runs.jsonl`). The API writes nothing unless you pass `out=`.

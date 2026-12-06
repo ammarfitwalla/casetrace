@@ -33,6 +33,10 @@ jobs:
             -r "$RUNNER_TEMP/requirements.txt"
       - name: Tests
         run: uv run pytest
+      - name: Python API examples
+        run: |
+          uv run python examples/python_api.py
+          uv run python examples/evaluate_suite.py
       - name: Offline eval/report smoke test
         run: |
           uv run casetrace eval --dataset controlled_mixed --provider stub \
@@ -43,6 +47,8 @@ jobs:
           uv build
           uv venv "$RUNNER_TEMP/wheel-venv"
           uv pip install --python "$RUNNER_TEMP/wheel-venv/bin/python" dist/*.whl
+          "$RUNNER_TEMP/wheel-venv/bin/python" -c \
+            "from casetrace import attribute, build_report, evaluate; print('api-ok')"
           "$RUNNER_TEMP/wheel-venv/bin/casetrace" eval --dataset controlled_mixed \
             --provider stub --out "$RUNNER_TEMP/wheel-runs.jsonl" --json > /dev/null
           "$RUNNER_TEMP/wheel-venv/bin/casetrace" report \
