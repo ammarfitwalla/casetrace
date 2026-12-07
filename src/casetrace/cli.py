@@ -13,7 +13,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from . import __version__
-from .adapters import AdapterError, load_trajectory
+from .adapters import BENCHMARK_DATASETS, AdapterError, load_trajectory
 from .api import (
     Attribution,
     build_report,
@@ -102,7 +102,13 @@ def analyze(
     trace: Annotated[Path, typer.Argument(help="Path to a trajectory JSON or JSONL file")],
     mode: Annotated[
         str,
-        typer.Option("--mode", help="Attribution mode: structure_first or all_at_once"),
+        typer.Option(
+            "--mode",
+            help=(
+                "Attribution mode: structure_first, all_at_once, "
+                "binary_search, or step_by_step"
+            ),
+        ),
     ] = "structure_first",
     provider: Annotated[
         str,
@@ -143,19 +149,37 @@ def eval_command(
         str,
         typer.Option(
             "--dataset",
-            help="Dataset name: controlled_mixed or generic_jsonl",
+            help=(
+                "Dataset name: controlled_mixed, generic_jsonl, "
+                "whowhen_v1_algo, whowhen_v1_handcrafted, or whowhen_pro_text"
+            ),
         ),
     ] = "controlled_mixed",
     traces: Annotated[
         Path | None,
         typer.Option(
             "--traces",
-            help="Trajectory JSON/JSONL file used with --dataset generic_jsonl",
+            help=(
+                "Local JSON/JSONL file or directory for generic_jsonl and "
+                "Who&When datasets"
+            ),
+        ),
+    ] = None,
+    split: Annotated[
+        Path | None,
+        typer.Option(
+            "--split",
+            help="Optional split-manifest JSON; filters trace IDs in manifest order",
         ),
     ] = None,
     config: Annotated[
         str,
-        typer.Option("--config", help="structure_first or all_at_once"),
+        typer.Option(
+            "--config",
+            help=(
+                "structure_first, all_at_once, binary_search, or step_by_step"
+            ),
+        ),
     ] = "structure_first",
     provider: Annotated[
         str,
@@ -193,23 +217,33 @@ def eval_command(
 
     key = dataset.strip().lower()
     source: str | Path
+    data: Path | None = None
     if key == "controlled_mixed":
         source = "controlled_mixed"
-        dataset_name = "controlled_mixed"
+        dataset_label = "controlled_mixed"
     elif key in {"generic_jsonl", "jsonl"}:
         if traces is None:
             _fail("--traces PATH is required when --dataset generic_jsonl")
         source = traces
-        dataset_name = "generic_jsonl"
+        dataset_label = "generic_jsonl"
+    elif key in BENCHMARK_DATASETS:
+        if traces is None:
+            _fail(f"--traces PATH is required when --dataset {key}")
+        source = key
+        data = traces
+        dataset_label = key
     else:
         _fail(
-            f"dataset {dataset!r} is not available in this release; "
-            "use controlled_mixed or generic_jsonl"
+            f"dataset {dataset!r} is not supported; use controlled_mixed, "
+            "generic_jsonl, whowhen_v1_algo, whowhen_v1_handcrafted, or "
+            "whowhen_pro_text"
         )
 
     try:
         evaluation = evaluate_traces(
             source,
+            data=data,
+            split=split,
             config=config,
             provider=provider,
             model=model,
@@ -223,9 +257,12 @@ def eval_command(
         _fail(str(exc))
 
     overall = evaluation.summary
+    display_dataset = (
+        evaluation.dataset if key in BENCHMARK_DATASETS else dataset_label
+    )
     if as_json:
         payload = {
-            "dataset": dataset_name,
+            "dataset": display_dataset,
             "config": evaluation.config.value,
             "model": evaluation.model,
             "processed": evaluation.outcome.processed,
@@ -238,8 +275,9 @@ def eval_command(
         return
 
     console.print(
-        f"evaluated {evaluation.outcome.processed} traces for {dataset_name}: "
-        f"wrote {evaluation.outcome.written}, skipped {evaluation.outcome.skipped} -> {out}"
+        f"evaluated {evaluation.outcome.processed} traces for "
+        f"{display_dataset}: wrote {evaluation.outcome.written}, "
+        f"skipped {evaluation.outcome.skipped} -> {out}"
     )
     if overall is not None:
         _print_eval_summary(overall)

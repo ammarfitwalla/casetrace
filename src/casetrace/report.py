@@ -305,7 +305,11 @@ def _summarize_group(
         clean_runs=len(cleans),
         unlabeled_runs=len(logs) - len(labeled),
         agent_accuracy=_mean(
-            [1.0 if log.metrics.agent_match else 0.0 for log in faults]
+            [
+                1.0 if log.metrics.agent_match else 0.0
+                for log in faults
+                if log.ground_truth.agent is not None
+            ]
         ),
         exact_step_accuracy=_mean(
             [1.0 if log.metrics.exact_step_match else 0.0 for log in faults]
@@ -335,9 +339,19 @@ def _summarize_group(
 
 
 def _is_labeled(run_log: RunLog) -> bool:
-    """A log is scored only when it has a real clean marker or a culprit agent."""
+    """A log is scored when it has a clean marker or a usable fault label.
 
-    return run_log.ground_truth.is_clean or run_log.ground_truth.agent is not None
+    Who&When Pro single-agent traces have ``agent: null`` but still carry a
+    decisive step and error mode, so a null agent alone is not unlabeled.
+    """
+
+    ground_truth = run_log.ground_truth
+    return (
+        ground_truth.is_clean
+        or ground_truth.agent is not None
+        or ground_truth.step is not None
+        or ground_truth.error_mode is not None
+    )
 
 
 def _mean(values: Sequence[float]) -> float | None:

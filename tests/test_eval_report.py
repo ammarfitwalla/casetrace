@@ -81,6 +81,7 @@ def test_eval_generic_jsonl(tmp_path: Path) -> None:
     )
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
+    assert payload["dataset"] == "generic_jsonl"
     assert payload["processed"] == 1
     assert payload["written"] == 1
     assert payload["summary"]["exact_step_accuracy"] == 1.0
@@ -108,14 +109,64 @@ def test_eval_unknown_dataset_errors(tmp_path: Path) -> None:
         [
             "eval",
             "--dataset",
-            "whowhen_v1_algo",
+            "not_a_dataset",
             "--out",
             str(tmp_path / "runs.jsonl"),
         ],
     )
     assert result.exit_code == 2
     combined = result.output + getattr(result, "stderr", "")
-    assert "not available" in combined
+    assert "not supported" in combined
+
+
+def test_eval_whowhen_v1_with_split(tmp_path: Path) -> None:
+    rows = [
+        {
+            "is_correct": False,
+            "question": f"Question {index}",
+            "question_ID": f"v1-{index}",
+            "ground_truth": "answer",
+            "history": [
+                {"content": "Plan", "name": "Planner", "role": "assistant"},
+                {"content": "Bad step", "name": "Executor", "role": "user"},
+            ],
+            "mistake_agent": "Executor",
+            "mistake_step": "1",
+            "mistake_reason": "bad step",
+        }
+        for index in range(2)
+    ]
+    data = tmp_path / "whowhen.jsonl"
+    data.write_text(
+        "\n".join(json.dumps(row) for row in rows) + "\n",
+        encoding="utf-8",
+    )
+    split = tmp_path / "split.json"
+    split.write_text(json.dumps({"ids": ["v1-1"]}), encoding="utf-8")
+    out = tmp_path / "runs.jsonl"
+
+    result = runner.invoke(
+        app,
+        [
+            "eval",
+            "--dataset",
+            "whowhen_v1_algo",
+            "--traces",
+            str(data),
+            "--split",
+            str(split),
+            "--out",
+            str(out),
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["dataset"] == "whowhen_v1_algo"
+    assert payload["processed"] == 1
+    assert payload["written"] == 1
+    assert payload["summary"]["runs"] == 1
 
 
 def test_report_json_and_markdown(tmp_path: Path) -> None:

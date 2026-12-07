@@ -18,7 +18,9 @@ from pathlib import Path
 from typing import Any
 
 from .adapters import (
+    BENCHMARK_DATASETS,
     load_controlled_suite,
+    load_named_dataset,
     load_trajectories,
     load_trajectory,
     parse_trajectory,
@@ -31,6 +33,7 @@ from .providers.base import Provider
 from .report import GroupSummary, build_report_markdown, load_run_logs, summarize
 from .runlog import append_run_log, build_run_log
 from .schemas import ConfigName, RunLog, Trajectory, Verdict
+from .splits import filter_by_ids, load_split_ids
 
 TraceSource = Trajectory | Mapping[str, Any] | str | Path
 """A normalized trajectory, a decoded JSON object, or a path to JSON/JSONL."""
@@ -44,16 +47,12 @@ ReportSource = str | Path | Sequence[str | Path]
 _SUPPORTED_CONFIGS: dict[str, ConfigName] = {
     "structure_first": ConfigName.STRUCTURE_FIRST,
     "all_at_once": ConfigName.ALL_AT_ONCE,
+    "binary_search": ConfigName.BINARY_SEARCH,
+    "step_by_step": ConfigName.STEP_BY_STEP,
 }
 
 _NAMED_DATASETS: dict[str, Callable[[], list[Trajectory]]] = {
     "controlled_mixed": load_controlled_suite,
-}
-
-_UNAVAILABLE_DATASETS = {
-    "whowhen_v1_algo",
-    "whowhen_v1_handcrafted",
-    "whowhen_pro_heldout",
 }
 
 
@@ -196,7 +195,8 @@ def attribute(
     Args:
         source: A :class:`Trajectory`, a decoded JSON object, or a path to a
             JSON/JSONL file.
-        config: ``structure_first`` (default) or ``all_at_once``.
+        config: ``structure_first`` (default), ``all_at_once``,
+            ``binary_search``, or ``step_by_step``.
         provider: ``stub`` (default, offline), a provider name, a
             :class:`Provider` instance, or ``None`` for the stub.
         model: Optional model label for run logs. Defaults to the provider's
@@ -237,6 +237,8 @@ def attribute(
 def evaluate(
     source: DatasetSource,
     *,
+    data: str | Path | None = None,
+    split: str | Path | None = None,
     config: ConfigName | str = ConfigName.STRUCTURE_FIRST,
     provider: Provider | str | None = "stub",
     model: str | None = None,
@@ -249,16 +251,23 @@ def evaluate(
     """Batch-evaluate a dataset and return aggregated summaries.
 
     Args:
-        source: ``"controlled_mixed"``, a JSON/JSONL path, one
+        source: ``"controlled_mixed"``, a named benchmark such as
+            ``"whowhen_v1_algo"``, ``"whowhen_v1_handcrafted"``, or
+            ``"whowhen_pro_text"``, a JSON/JSONL path, one
             :class:`Trajectory`, or a sequence of trajectories.
-        config: ``structure_first`` (default) or ``all_at_once``.
+        data: Local JSON/JSONL file or directory for a named benchmark.
+            Required for Who&When datasets; benchmark data is not bundled.
+        split: Optional split-manifest path. Trace IDs in the manifest are
+            loaded in manifest order and must all exist in the dataset.
+        config: ``structure_first`` (default), ``all_at_once``,
+            ``binary_search``, or ``step_by_step``.
         provider: ``stub`` (default, offline), a provider name, a
             :class:`Provider` instance, or ``None`` for the stub.
         model: Optional model label for run logs. Defaults to the provider's
             model, or ``stub`` for the offline judge.
         out: Optional JSONL path. When given, logs are appended and the run is
             resumable. When omitted, evaluation stays in memory.
-        limit: Evaluate only the first ``N`` traces.
+        limit: Evaluate only the first ``N`` traces after split filtering.
         resume: Skip ``(run_id, model)`` pairs already present in ``out``.
         overwrite: Truncate ``out`` before running. Takes precedence over
             ``resume``. Only meaningful when ``out`` is given.
@@ -271,10 +280,10 @@ def evaluate(
     Raises:
         AdapterError: The dataset path cannot be read or validated.
         ProviderError: The provider is unknown or misconfigured.
-        ValueError: The dataset name, config, or limit is invalid.
+        ValueError: The dataset name, data, split, config, or limit is invalid.
     """
 
-    dataset_name, trajectories = _resolve_dataset(source)
+    dataset_name, trajectories = _resolve_dataset(source, data=data, split=split)
     if limit is not None:
         if limit <= 0:
             raise ValueError("limit must be a positive integer")
@@ -365,39 +374,72 @@ def _coerce_trajectory(source: TraceSource) -> Trajectory:
     )
 
 
-def _resolve_dataset(source: DatasetSource) -> tuple[str, list[Trajectory]]:
+def _resolve_dataset(
+    source: DatasetSource,
+    *,
+    data: str | Path | None = None,
+    split: str | Path | None = None,
+) -> tuple[str, list[Trajectory]]:
     if isinstance(source, Trajectory):
-        return source.dataset, [source]
-
-    if isinstance(source, str):
+        if data is not None:
+            raise TypeError("data= is only valid with a named benchmark dataset")
+        loaded = [source]
+        dataset_name = source.dataset
+    elif isinstance(source, str):
         key = source.strip().lower()
         loader = _NAMED_DATASETS.get(key)
         if loader is not None:
-            return key, loader()
-        if key == "generic_jsonl":
+            if data is not None:
+                raise ValueError(
+                    f"dataset {source!r} is bundled; do not pass data="
+                )
+            loaded = loader()
+            dataset_name = key
+        elif key in BENCHMARK_DATASETS:
+            loaded = load_named_dataset(key, data)
+            dataset_name = _dataset_label(loaded, key)
+        elif key == "generic_jsonl":
             raise ValueError(
                 "'generic_jsonl' is a CLI label; pass a JSONL path or a list "
                 "of Trajectory objects instead"
             )
-        if key in _UNAVAILABLE_DATASETS:
+        elif key == "whowhen_pro_heldout":
             raise ValueError(
-                f"dataset {source!r} is not available in this release; pass a "
-                "JSONL path or a list of Trajectory objects"
+                "whowhen_pro_heldout is a frozen split, not a dataset; use "
+                "'whowhen_pro_text' with split=..."
+            )
+        else:
+            if data is not None:
+                raise ValueError(
+                    "data= is only valid with a named benchmark dataset; "
+                    "pass the path as the dataset source instead"
+                )
+            loaded = load_trajectories(source)
+            dataset_name = _dataset_label(loaded, Path(source).stem)
+    elif isinstance(source, Path):
+        if data is not None:
+            raise ValueError(
+                "data= is only valid with a named benchmark dataset"
             )
         loaded = load_trajectories(source)
-        return _dataset_label(loaded, Path(source).stem), loaded
-
-    if isinstance(source, Path):
-        loaded = load_trajectories(source)
-        return _dataset_label(loaded, source.stem), loaded
-
-    if isinstance(source, Sequence) and not isinstance(source, str):
+        dataset_name = _dataset_label(loaded, source.stem)
+    elif isinstance(source, Sequence) and not isinstance(source, str):
+        if data is not None:
+            raise ValueError(
+                "data= is only valid with a named benchmark dataset"
+            )
         loaded = list(source)
         if not all(isinstance(item, Trajectory) for item in loaded):
             raise TypeError("dataset sequence must contain only Trajectory objects")
-        return _dataset_label(loaded, "dataset"), loaded
+        dataset_name = _dataset_label(loaded, "dataset")
+    else:
+        raise TypeError(f"unsupported dataset source {type(source).__name__}")
 
-    raise TypeError(f"unsupported dataset source {type(source).__name__}")
+    if split is not None:
+        ids = load_split_ids(split)
+        loaded = filter_by_ids(loaded, ids)
+
+    return dataset_name, loaded
 
 
 def _dataset_label(trajectories: Sequence[Trajectory], fallback: str) -> str:

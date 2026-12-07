@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .attributor import AttributionResult, StructureFirstAttributor
-from .baselines import AllAtOnceJudge
+from .baselines import AllAtOnceJudge, BinarySearchJudge, StepByStepJudge
 from .providers.base import Provider
 from .runlog import append_run_log, build_run_log
 from .schemas import ConfigName, RunLog, Trajectory
@@ -31,13 +31,22 @@ class EvalOutcome:
 
 def make_judge(
     config: ConfigName, provider: Provider | None
-) -> StructureFirstAttributor | AllAtOnceJudge:
+) -> (
+    StructureFirstAttributor
+    | AllAtOnceJudge
+    | BinarySearchJudge
+    | StepByStepJudge
+):
     """Build the judge for a supported configuration."""
 
     if config is ConfigName.STRUCTURE_FIRST:
         return StructureFirstAttributor(provider)
     if config is ConfigName.ALL_AT_ONCE:
         return AllAtOnceJudge(provider)
+    if config is ConfigName.BINARY_SEARCH:
+        return BinarySearchJudge(provider)
+    if config is ConfigName.STEP_BY_STEP:
+        return StepByStepJudge(provider)
     raise ValueError(f"config {config.value!r} is not implemented in this release")
 
 

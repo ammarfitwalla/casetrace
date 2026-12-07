@@ -25,7 +25,12 @@ def score_verdict(prediction: Verdict, ground_truth: GroundTruth) -> Metrics:
             error_mode_match=None,
         )
 
-    agent_match = prediction.agent is not None and prediction.agent == ground_truth.agent
+    agent_applicable = ground_truth.agent is not None
+    agent_match = (
+        agent_applicable
+        and prediction.agent is not None
+        and prediction.agent == ground_truth.agent
+    )
     exact_step_match = (
         prediction.step is not None
         and ground_truth.step is not None
@@ -42,8 +47,8 @@ def score_verdict(prediction: Verdict, ground_truth: GroundTruth) -> Metrics:
 
     joint_all = (
         prediction.verdict is VerdictType.FAULT
-        and agent_match
         and exact_step_match
+        and (not agent_applicable or agent_match)
         and error_mode_match is not False
     )
 

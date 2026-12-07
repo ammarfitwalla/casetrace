@@ -12,14 +12,14 @@ dependencies, prunes unreferenced noise, and then asks a structured judge:
 It can also answer **NO_FAULT** on healthy runs and **ABSTAIN** when the
 evidence is insufficient.
 
-> **Status: v0.3.0.** This release adds a documented Python API
-> (`attribute`, `evaluate`, `build_report`) that shares the CLI's config,
-> provider, dataset, run-log, and reporting code. It builds on the v0.2.0
-> deterministic 40-trace controlled suite, resumable batch evaluation, and
-> Markdown/JSON reporting. Public benchmark reproduction on Who&When and
-> Who&When Pro is still **not** part of this release — see
-> [Scope](#scope-of-v030). No benchmark numbers are claimed yet. The project
-> framing is engineering and evaluation quality, not research novelty.
+> **Status: v0.4.0.** This release adds local Who&When v1 and Who&When Pro
+> adapters, the `binary_search` and `step_by_step` baselines, and deterministic
+> split-manifest tooling. It builds on the v0.3.0 documented Python API
+> (`attribute`, `evaluate`, `build_report`) and the v0.2.0 controlled suite,
+> resumable evaluation, and Markdown/JSON reporting. Benchmark reproduction is
+> now possible, but **no published benchmark numbers are claimed yet** — see
+> [Scope](#scope-of-v040) and [`docs/benchmarks.md`](docs/benchmarks.md). The
+> project framing is engineering and evaluation quality, not research novelty.
 
 For the plain-language overview see [`project_overview.md`](project_overview.md).
 For the frozen evaluation contract see
@@ -101,13 +101,36 @@ casetrace eval --dataset controlled_mixed --provider gemini \
 casetrace report --input results/gemini.jsonl --out results/gemini.md
 ```
 
-From a source clone:
+### Public benchmark inputs
+
+Benchmark data is **not bundled**. Download it locally and point `--traces` at
+a JSON/JSONL file or a directory of per-trace JSON files:
 
 ```bash
-uv sync
-uv run casetrace demo
-uv run pytest
+# Who&When v1, Algorithm-Generated or Hand-Crafted
+casetrace eval --dataset whowhen_v1_algo \
+  --traces "data/whowhen-v1/Who&When/Algorithm-Generated" \
+  --config structure_first --provider gemini --out results/v1.jsonl
+
+# Who&When Pro text split, optionally filtered by a frozen split manifest
+uv run python scripts/freeze_splits.py \
+  --dataset whowhen_pro_text \
+  --input data/whowhen-pro/data/text.jsonl \
+  --out splits/whowhen_pro_heldout.json
+casetrace eval --dataset whowhen_pro_text \
+  --traces data/whowhen-pro/data/text.jsonl \
+  --split splits/whowhen_pro_heldout.json \
+  --config all_at_once --provider gemini --out results/pro.jsonl
 ```
+
+The split-freezing script runs from a source clone. Installed users can call
+`select_heldout(...)` and `write_split_manifest(...)` from the Python API, or
+pass any JSON ID list as `--split`.
+
+The four supported configs are `structure_first`, `all_at_once`,
+`binary_search`, and `step_by_step`. See [`docs/benchmarks.md`](docs/benchmarks.md)
+for dataset downloads, label mapping, and the full reproduction sequence.
+Do not report `--provider stub` rows as benchmark results.
 
 ## Python API
 
@@ -165,10 +188,11 @@ markdown = build_report("results/controlled.jsonl", out="results/controlled.md")
 ```
 
 `attribute` accepts a `Trajectory`, a decoded JSON object, or a JSON/JSONL path.
-`evaluate` also accepts `"controlled_mixed"`, a path, or a sequence of
-`Trajectory` objects. See [`docs/python_api.md`](docs/python_api.md) for full
-signatures, result properties, error handling, and custom providers. Runnable
-examples live in [`examples/python_api.py`](examples/python_api.py) and
+`evaluate` also accepts `"controlled_mixed"`, a path, a sequence of `Trajectory`
+objects, or a named benchmark with local `data=` and an optional `split=`
+manifest. See [`docs/python_api.md`](docs/python_api.md) for full signatures,
+result properties, error handling, and custom providers. Runnable examples live
+in [`examples/python_api.py`](examples/python_api.py) and
 [`examples/evaluate_suite.py`](examples/evaluate_suite.py).
 
 ## How it works
@@ -216,22 +240,23 @@ JSONL with one object per line:
 ```
 
 `references` is optional but is what lets the graph recover causal edges from a
-flat log. `metadata.ground_truth` is only read by the offline `stub` and by
-metric scoring; a real judge never sees it.
+flat log. `metadata.ground_truth` is used only for metric scoring. It is never
+sent to a judge, and the offline `stub` no longer reads it, so benchmark and
+trace data cannot leak a hidden label into a stub run.
 
 ## CLI reference
 
 | Command | What it does |
 | --- | --- |
 | `casetrace graph TRACE [--json] [--max-chars N]` | Print the handoff/tool graph and pruning savings. No LLM call. |
-| `casetrace analyze TRACE [--mode structure_first\|all_at_once] [--provider stub\|gemini\|openai\|anthropic] [--model ID] [--out FILE] [--json]` | Attribute one trace and optionally append a JSONL run log. |
-| `casetrace eval [--dataset controlled_mixed\|generic_jsonl] [--traces FILE] [--config structure_first\|all_at_once] [--provider stub\|gemini\|openai\|anthropic] [--model ID] [--out FILE] [--limit N] [--resume\|--no-resume] [--overwrite] [--json]` | Batch-evaluate a dataset and append resumable run logs. |
+| `casetrace analyze TRACE [--mode structure_first\|all_at_once\|binary_search\|step_by_step] [--provider stub\|gemini\|openai\|anthropic] [--model ID] [--out FILE] [--json]` | Attribute one trace and optionally append a JSONL run log. |
+| `casetrace eval [--dataset controlled_mixed\|generic_jsonl\|whowhen_v1_algo\|whowhen_v1_handcrafted\|whowhen_pro_text] [--traces FILE\|DIR] [--split FILE] [--config structure_first\|all_at_once\|binary_search\|step_by_step] [--provider stub\|gemini\|openai\|anthropic] [--model ID] [--out FILE] [--limit N] [--resume\|--no-resume] [--overwrite] [--json]` | Batch-evaluate a dataset and append resumable run logs. |
 | `casetrace report [--input FILE\|DIR] [--out FILE] [--json]` | Aggregate run logs into Markdown tables or JSON summaries. |
 | `casetrace demo [--trace fault\|clean] [--json]` | Run the bundled offline samples with the stub judge. |
 | `casetrace version` | Print the installed version. |
 
 `--provider stub` is the default and is deterministic. Real providers are
-**experimental** in v0.3.0 and are not exercised by CI.
+**experimental** in v0.4.0 and are not exercised by CI.
 
 ## Controlled suite
 
@@ -254,28 +279,33 @@ protocol (`run_id`, `dataset`, `config`, `model`, `trace_*`, `ground_truth`,
 `prediction`, `metrics`, `systems_cost`). Metrics include agent match, exact and
 within-1 step match, error-mode match, joint match, false alarm, and abstention.
 
-## Scope of v0.3.0
+## Scope of v0.4.0
 
 Included:
 
 - Deterministic handoff/tool-dependency graph and token-budgeted pruning.
 - Generic JSONL/JSON adapter.
-- `structure_first` judge and `all_at_once` baseline.
+- Local Who&When v1 (`algorithm_generated`, `hand_crafted`) and Who&When Pro
+  text-split adapters; benchmark data is never bundled.
+- `structure_first` judge and `all_at_once`, `binary_search`, and
+  `step_by_step` baselines.
 - Offline `stub` judge, optional Gemini/OpenAI/Anthropic providers.
 - Metrics and protocol-shaped run logs.
 - Deterministic 40-trace controlled fault/clean suite.
 - Resumable batch evaluation (`eval`) and Markdown/JSON reporting (`report`).
-- Documented Python API: `attribute`, `evaluate`, `build_report`, plus the
-  stable schema/result types.
+- Deterministic split-manifest creation (`select_heldout` /
+  `write_split_manifest`, plus `scripts/freeze_splits.py` in a source clone) and
+  `--split` filtering.
+- Documented Python API: `attribute`, `evaluate`, `build_report`, benchmark
+  loaders, and the stable schema/result types.
 - `graph`, `analyze`, `eval`, `report`, `demo`, `version` CLI commands.
 
 Deferred to later releases:
 
-- Who&When v1 and Who&When Pro adapters and benchmark reproduction.
 - Published benchmark numbers.
 - Calibrated abstention and split-conformal ablation.
-- `binary_search` and `step_by_step` baselines.
-- Live trace recording and framework-specific adapters.
+- Live trace recording and framework-specific adapters (OpenTelemetry,
+  LangGraph).
 
 ## Limitations
 
@@ -289,8 +319,14 @@ Deferred to later releases:
 - **Token counts are estimates** (~4 characters/token) unless the optional
   `[tokens]` extra is installed. README and CLI output label them as token
   counts, not exact tokenizer totals, unless `tiktoken` is active.
-- **No benchmark numbers in v0.3.0.** Published Who&When/Pro results are
-  planned; none are claimed here.
+- **No benchmark numbers in v0.4.0.** The Who&When adapters and split tooling
+  make reproduction possible, but no public results are claimed yet.
+- **Benchmark parser coverage is best-effort.** Who&When Pro has heterogeneous
+  framework trajectories (`step_number`, `round`/`position`, and `null` agents);
+  the adapters normalize those shapes, but they do not reproduce each
+  framework's official evaluator. Pro error-mode F1 also uses Pro taxonomy codes
+  that the generic judge prompt does not enumerate, so treat it as uncalibrated.
+  See [`docs/benchmarks.md`](docs/benchmarks.md).
 - **Real providers are experimental.** They share one JSON-parsing path and are
   not run in CI because that would require live keys and network access.
 - **No calibrated abstention yet.** `ABSTAIN` is a valid verdict but its
@@ -319,6 +355,9 @@ uv run python examples/evaluate_suite.py
 uv run casetrace eval --dataset controlled_mixed --provider stub --out results/demo.jsonl
 uv run casetrace report --input results/demo.jsonl
 ```
+
+Benchmark datasets are external; see [`docs/benchmarks.md`](docs/benchmarks.md)
+for downloads, local adapters, split freezing, and the four-config sequence.
 
 CI runs lint, strict type checking, a dependency audit, tests, and an offline
 smoke test on Python 3.11 and 3.13. Releases are published to PyPI from a

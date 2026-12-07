@@ -33,10 +33,14 @@ faster.
 - a `Trajectory`,
 - a sequence of `Trajectory` objects,
 - a JSON/JSONL path,
-- the named dataset `"controlled_mixed"`.
+- the bundled dataset `"controlled_mixed"`,
+- a named benchmark: `"whowhen_v1_algo"`, `"whowhen_v1_handcrafted"`, or
+  `"whowhen_pro_text"`, with a local `data=` path.
 
 The CLI-only label `"generic_jsonl"` is not a named dataset in the API; pass
-the actual JSON/JSONL path as the source instead.
+the actual JSON/JSONL path as the source instead. Benchmark data is not bundled;
+point `data=` at a local JSON/JSONL export or a directory of per-trace JSON
+files.
 
 ## `attribute`
 
@@ -68,7 +72,10 @@ print(attribution.verdict.evidence)
 Key behavior:
 
 - `config="structure_first"` prunes the causal spine before judging.
-  `config="all_at_once"` sends the full context.
+  `config="all_at_once"` sends the full context. `config="binary_search"`
+  localizes a fault with half-window queries; `config="step_by_step"` asks the
+  judge once per step. See [`docs/benchmarks.md`](benchmarks.md) for the
+  baseline definitions.
 - `provider="stub"` is deterministic and offline. Real providers (`"gemini"`,
   `"openai"`, `"anthropic"`) are experimental.
 - Passing `out="path/to/runs.jsonl"` appends one protocol-shaped run log and
@@ -110,6 +117,8 @@ assert attribution.run_log is not None
 def evaluate(
     source: str | Path | Trajectory | Sequence[Trajectory],
     *,
+    data: str | Path | None = None,
+    split: str | Path | None = None,
     config: ConfigName | str = ConfigName.STRUCTURE_FIRST,
     provider: Provider | str | None = "stub",
     model: str | None = None,
@@ -156,6 +165,34 @@ print(evaluation.outcome.written)    # 35 on the second call
 print(evaluation.outcome.skipped)    # 5
 ```
 
+Named benchmarks and frozen splits:
+
+```python
+from casetrace import (
+    evaluate,
+    load_whowhen_pro,
+    select_heldout,
+    write_split_manifest,
+)
+
+trajectories = load_whowhen_pro("data/whowhen-pro/data/text.jsonl")
+manifest = select_heldout(trajectories, short=20, long=20, seed=42)
+write_split_manifest("splits/whowhen_pro_heldout.json", manifest)
+
+evaluation = evaluate(
+    "whowhen_pro_text",
+    data="data/whowhen-pro/data/text.jsonl",
+    split="splits/whowhen_pro_heldout.json",
+    out="results/pro.jsonl",
+)
+```
+
+`data=` is required for Who&When datasets. `split=` accepts a JSON array of IDs
+or an object with an `ids`, `trace_ids`, or `run_ids` list; every ID must exist
+in the loaded dataset. `scripts/freeze_splits.py` (source clone) and
+`write_split_manifest(...)` write this manifest deterministically. See
+[`docs/benchmarks.md`](benchmarks.md).
+
 Key behavior:
 
 - With `out=None`, evaluation is in memory and `evaluation.run_logs` contains
@@ -163,7 +200,10 @@ Key behavior:
 - With `out=...`, logs are appended. `resume=True` skips any
   `(run_id, model)` pair already present in the file. `overwrite=True`
   truncates the file first and takes precedence over `resume`.
-- `limit=N` selects only the first `N` trajectories. It must be positive.
+- `data=` is required for named Who&When datasets. `split=` filters to an
+  ordered ID manifest (see `load_split_ids` / `scripts/freeze_splits.py`).
+- `limit=N` selects only the first `N` trajectories after split filtering. It
+  must be positive.
 - `progress` is called as
   `(position, total, trajectory, result_or_none)`. `result` is `None` for a
   skipped run.
@@ -267,8 +307,8 @@ trace = Trajectory(
 )
 ```
 
-`metadata.ground_truth` is used only for scoring run logs and by the offline
-stub. A real judge never receives it.
+`metadata.ground_truth` is used only for scoring run logs. A real judge never
+receives it, and the offline `stub` does not read it.
 
 ## Custom providers
 
@@ -316,11 +356,15 @@ directly.
 - The graph, pruning, and `stub` judge are deterministic.
 - Token counts are estimates (~4 characters/token) unless the optional
   `casetrace[tokens]` extra is installed.
-- `stub` is a demo/test judge, not a real evaluation baseline. Reports label
-  `model=stub` rows as demo-only.
+- `stub` is a demo/test judge, not a real evaluation baseline. It does not read
+  hidden ground-truth metadata. Reports label `model=stub` rows as demo-only.
 - The bundled controlled suite is synthetic and zero-ambiguity. It exercises the
   pipeline and does not stand in for a public benchmark.
-- No Who&When or Who&When Pro benchmark numbers are claimed in v0.3.0.
+- Who&When v1/Pro adapters and split tooling are available in v0.4.0, but no
+  published benchmark numbers are claimed.
+- Benchmark adapters normalize local JSON/JSONL exports; they do not bundle data
+  and do not reproduce each framework's official evaluator. See
+  [benchmarks.md](benchmarks.md).
 
 ## CLI parity
 

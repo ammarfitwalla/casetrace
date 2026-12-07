@@ -54,6 +54,21 @@ def test_abstention_is_recorded() -> None:
     assert metrics.joint_all_match is False
 
 
+def test_missing_agent_does_not_block_joint_step_match() -> None:
+    ground_truth = GroundTruth(agent=None, step=6, error_mode="A.4")
+    prediction = Verdict(
+        verdict=VerdictType.FAULT,
+        agent="single_agent",
+        step=6,
+        error_mode="A.4",
+    )
+    metrics = score_verdict(prediction, ground_truth)
+    assert metrics.agent_match is False
+    assert metrics.exact_step_match is True
+    assert metrics.error_mode_match is True
+    assert metrics.joint_all_match is True
+
+
 def test_macro_f1_perfect_and_partial() -> None:
     assert macro_f1([("bad", "bad"), ("bad", "bad")]) == pytest.approx(1.0)
     assert macro_f1([]) == 0.0

@@ -34,17 +34,27 @@ def test_curated_namespace_is_exported() -> None:
         "Trajectory",
         "Verdict",
         "VerdictType",
+        "AllAtOnceJudge",
+        "BinarySearchJudge",
+        "StepByStepJudge",
         "attribute",
         "build_report",
         "evaluate",
         "load_controlled_suite",
+        "load_named_dataset",
+        "load_split_ids",
         "load_trajectory",
+        "load_whowhen_pro",
+        "load_whowhen_v1",
         "parse_trajectory",
+        "parse_whowhen_pro",
+        "parse_whowhen_v1",
+        "select_heldout",
     }
     assert expected <= set(casetrace.__all__)
     for name in expected:
         assert hasattr(casetrace, name)
-    assert casetrace.__version__ == "0.3.0"
+    assert casetrace.__version__ == "0.4.0"
 
 
 def test_attribute_from_path_is_in_memory() -> None:
@@ -208,3 +218,77 @@ def test_missing_source_and_unknown_provider_raise_typed_errors(
 def test_build_report_rejects_empty_input(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="no run logs found"):
         build_report(tmp_path)
+
+
+def test_stub_does_not_echo_hidden_ground_truth() -> None:
+    attribution = attribute(
+        {
+            "id": "no-explicit-error",
+            "metadata": {
+                "ground_truth": {
+                    "is_clean": False,
+                    "agent": "planner",
+                    "step": 0,
+                    "error_mode": "bad_plan",
+                }
+            },
+            "steps": [{"index": 0, "agent": "planner", "content": "looks fine"}],
+        }
+    )
+
+    assert attribution.verdict.verdict is VerdictType.ABSTAIN
+
+
+def test_evaluate_named_benchmark_with_split(tmp_path: Path) -> None:
+    rows = [
+        {
+            "is_correct": False,
+            "question": f"Question {index}",
+            "question_ID": f"v1-{index}",
+            "ground_truth": "answer",
+            "history": [
+                {"content": "Plan", "name": "Planner", "role": "assistant"},
+                {"content": "Bad step", "name": "Executor", "role": "user"},
+            ],
+            "mistake_agent": "Executor",
+            "mistake_step": "1",
+            "mistake_reason": "bad step",
+        }
+        for index in range(2)
+    ]
+    data = tmp_path / "whowhen.jsonl"
+    data.write_text(
+        "\n".join(json.dumps(row) for row in rows) + "\n",
+        encoding="utf-8",
+    )
+    split = tmp_path / "split.json"
+    split.write_text(json.dumps({"ids": ["v1-1"]}), encoding="utf-8")
+
+    evaluation = evaluate(
+        "whowhen_v1_algo",
+        data=data,
+        split=split,
+        provider="stub",
+    )
+
+    assert evaluation.dataset == "whowhen_v1_algo"
+    assert evaluation.outcome.processed == 1
+    assert len(evaluation.run_logs) == 1
+    assert evaluation.run_logs[0].run_id == "v1-1:structure_first"
+    assert evaluation.run_logs[0].ground_truth.agent == "Executor"
+
+    alias = evaluate(
+        "whowhen_v1_algorithm_generated",
+        data=data,
+        limit=1,
+        provider="stub",
+    )
+    assert alias.dataset == "whowhen_v1_algo"
+
+
+def test_evaluate_requires_data_for_benchmark_and_has_heldout_hint() -> None:
+    with pytest.raises(ValueError, match="requires a local data path"):
+        evaluate("whowhen_v1_algo")
+
+    with pytest.raises(ValueError, match="split, not a dataset"):
+        evaluate("whowhen_pro_heldout")

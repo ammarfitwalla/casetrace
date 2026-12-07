@@ -48,7 +48,7 @@ jobs:
           uv venv "$RUNNER_TEMP/wheel-venv"
           uv pip install --python "$RUNNER_TEMP/wheel-venv/bin/python" dist/*.whl
           "$RUNNER_TEMP/wheel-venv/bin/python" -c \
-            "from casetrace import attribute, build_report, evaluate; print('api-ok')"
+            "from casetrace import BinarySearchJudge, StepByStepJudge, attribute, build_report, evaluate, load_whowhen_pro, load_whowhen_v1, select_heldout; print('api-ok')"
           "$RUNNER_TEMP/wheel-venv/bin/casetrace" eval --dataset controlled_mixed \
             --provider stub --out "$RUNNER_TEMP/wheel-runs.jsonl" --json > /dev/null
           "$RUNNER_TEMP/wheel-venv/bin/casetrace" report \
