@@ -1,10 +1,11 @@
 import json
 from pathlib import Path
+from typing import cast
 
 from typer.testing import CliRunner
 
 from casetrace.cli import app
-from casetrace.report import summarize
+from casetrace.report import load_run_logs, summarize
 from casetrace.schemas import ConfigName, RunLog, Verdict, VerdictType
 
 runner = CliRunner()
@@ -28,7 +29,7 @@ def _run_eval(out: Path, *extra: str) -> dict[str, object]:
         ],
     )
     assert result.exit_code == 0, result.output
-    return json.loads(result.output)
+    return cast(dict[str, object], json.loads(result.output))
 
 
 def test_eval_writes_and_resumes(tmp_path: Path) -> None:
@@ -203,6 +204,69 @@ def test_report_empty_directory_errors(tmp_path: Path) -> None:
     assert "no run logs" in combined.lower()
 
 
+def test_eval_max_chars_records_policy_and_does_not_resume_mismatch(
+    tmp_path: Path,
+) -> None:
+    out = tmp_path / "runs.jsonl"
+    command = [
+        "eval",
+        "--dataset",
+        "generic_jsonl",
+        "--traces",
+        str(FAULT),
+        "--out",
+        str(out),
+        "--json",
+    ]
+
+    first = runner.invoke(app, [*command, "--max-chars", "400"])
+    assert first.exit_code == 0, first.output
+    first_payload = json.loads(first.output)
+    assert first_payload["written"] == 1
+    assert first_payload["summary"]["pruning_mode"] == "truncated"
+    assert first_payload["summary"]["pruning_max_chars"] == 400
+    record = json.loads(out.read_text(encoding="utf-8").strip().splitlines()[0])
+    assert record["run_id"].endswith(":max_chars=400")
+    assert record["pruning"]["mode"] == "truncated"
+
+    resumed = runner.invoke(app, [*command, "--max-chars", "400"])
+    assert resumed.exit_code == 0, resumed.output
+    assert json.loads(resumed.output)["skipped"] == 1
+
+    lossless = runner.invoke(app, command)
+    assert lossless.exit_code == 0, lossless.output
+    assert json.loads(lossless.output)["written"] == 1
+    assert len(out.read_text(encoding="utf-8").strip().splitlines()) == 2
+
+    report = runner.invoke(app, ["report", "--input", str(out), "--json"])
+    assert report.exit_code == 0, report.output
+    summaries = json.loads(report.output)["overall"]
+    assert {summary["pruning_mode"] for summary in summaries} == {
+        "lossless",
+        "truncated",
+    }
+
+
+def test_eval_rejects_max_chars_for_other_configs(tmp_path: Path) -> None:
+    result = runner.invoke(
+        app,
+        [
+            "eval",
+            "--dataset",
+            "controlled_mixed",
+            "--config",
+            "all_at_once",
+            "--max-chars",
+            "400",
+            "--out",
+            str(tmp_path / "runs.jsonl"),
+        ],
+    )
+    assert result.exit_code == 2
+    combined = result.output + getattr(result, "stderr", "")
+    assert "only supported with the structure_first" in combined
+
+
 def test_report_excludes_unlabeled_runs_from_accuracy() -> None:
     run_log = RunLog(
         run_id="unlabeled:structure_first",
@@ -222,3 +286,40 @@ def test_report_excludes_unlabeled_runs_from_accuracy() -> None:
     assert summary.unlabeled_runs == 1
     assert summary.agent_accuracy is None
     assert summary.joint_accuracy is None
+
+
+def test_report_keeps_same_run_id_across_datasets(tmp_path: Path) -> None:
+    """Who&When splits reuse question IDs, so dataset must be part of the key."""
+
+    verdict = Verdict(
+        verdict=VerdictType.FAULT,
+        agent="planner",
+        step=0,
+        error_mode="bad_plan_routing",
+    )
+    algo = RunLog(
+        run_id="shared-question:structure_first",
+        dataset="whowhen_v1_algo",
+        config=ConfigName.STRUCTURE_FIRST,
+        model="stub",
+        prediction=verdict,
+    )
+    hand = RunLog(
+        run_id="shared-question:structure_first",
+        dataset="whowhen_v1_handcrafted",
+        config=ConfigName.STRUCTURE_FIRST,
+        model="stub",
+        prediction=verdict,
+    )
+    path = tmp_path / "runs.jsonl"
+    path.write_text(
+        algo.model_dump_json() + "\n" + hand.model_dump_json() + "\n",
+        encoding="utf-8",
+    )
+
+    loaded = load_run_logs(path)
+    assert len(loaded) == 2
+    assert {log.dataset for log in loaded} == {
+        "whowhen_v1_algo",
+        "whowhen_v1_handcrafted",
+    }

@@ -36,6 +36,8 @@ class GroupSummary(BaseModel):
     config: str
     model: str
     token_bucket: str = "all"
+    pruning_mode: str = "unknown"
+    pruning_max_chars: int | None = None
     runs: int = 0
     fault_runs: int = 0
     clean_runs: int = 0
@@ -58,8 +60,8 @@ class GroupSummary(BaseModel):
 def load_run_logs(inputs: str | Path | Sequence[str | Path]) -> list[RunLog]:
     """Load run logs from a file or from every ``*.jsonl`` under a directory.
 
-    Duplicate ``(run_id, model)`` records keep the last occurrence and the
-    result is sorted for stable reports.
+    Duplicate ``(dataset, run_id, model)`` records keep the last occurrence and
+    the result is sorted for stable reports.
     """
 
     paths: list[Path] = []
@@ -74,7 +76,7 @@ def load_run_logs(inputs: str | Path | Sequence[str | Path]) -> list[RunLog]:
         else:
             paths.append(candidate)
 
-    records: dict[tuple[str, str], RunLog] = {}
+    records: dict[tuple[str, str, str], RunLog] = {}
     for path in paths:
         if not path.exists():
             raise ValueError(f"run log not found: {path}")
@@ -89,7 +91,7 @@ def load_run_logs(inputs: str | Path | Sequence[str | Path]) -> list[RunLog]:
                 raise ValueError(
                     f"invalid run log at {path}:{line_number}: {exc}"
                 ) from exc
-            records[(record.run_id, record.model)] = record
+            records[(record.dataset, record.run_id, record.model)] = record
 
     return sorted(
         records.values(),
@@ -105,17 +107,24 @@ def load_run_logs(inputs: str | Path | Sequence[str | Path]) -> list[RunLog]:
 def summarize(
     run_logs: Iterable[RunLog], *, by_bucket: bool = False
 ) -> list[GroupSummary]:
-    """Aggregate run logs overall or split by the protocol token bucket."""
+    """Aggregate run logs overall or split by token bucket and pruning policy."""
 
-    groups: dict[tuple[str, str, str, str], list[RunLog]] = defaultdict(list)
+    groups: dict[tuple[str, str, str, str, str], list[RunLog]] = defaultdict(list)
     for run_log in run_logs:
         bucket = run_log.token_bucket if by_bucket else "all"
-        key = (run_log.dataset, run_log.config.value, run_log.model, bucket)
+        pruning_key = _pruning_key(run_log)
+        key = (
+            run_log.dataset,
+            run_log.config.value,
+            run_log.model,
+            bucket,
+            pruning_key,
+        )
         groups[key].append(run_log)
 
     summaries = [
         _summarize_group(dataset, config, model, bucket, logs)
-        for (dataset, config, model, bucket), logs in groups.items()
+        for (dataset, config, model, bucket, _), logs in groups.items()
     ]
     summaries.sort(
         key=lambda item: (
@@ -123,6 +132,8 @@ def summarize(
             _CONFIG_ORDER.get(item.config, 99),
             item.model,
             _BUCKET_ORDER.get(item.token_bucket, 99),
+            item.pruning_mode,
+            item.pruning_max_chars if item.pruning_max_chars is not None else -1,
         )
     )
     return summaries
@@ -156,6 +167,7 @@ def build_report_markdown(run_logs: Iterable[RunLog]) -> str:
                 "dataset",
                 "config",
                 "model",
+                "pruning",
                 "runs",
                 "fault",
                 "clean",
@@ -173,6 +185,7 @@ def build_report_markdown(run_logs: Iterable[RunLog]) -> str:
                     summary.dataset,
                     summary.config,
                     summary.model,
+                    _pruning_label(summary),
                     str(summary.runs),
                     str(summary.fault_runs),
                     str(summary.clean_runs),
@@ -197,6 +210,7 @@ def build_report_markdown(run_logs: Iterable[RunLog]) -> str:
                 "dataset",
                 "config",
                 "model",
+                "pruning",
                 "runs",
                 "trace tok",
                 "judge tok",
@@ -210,6 +224,7 @@ def build_report_markdown(run_logs: Iterable[RunLog]) -> str:
                     summary.dataset,
                     summary.config,
                     summary.model,
+                    _pruning_label(summary),
                     str(summary.runs),
                     f"{summary.mean_trace_tokens:.0f}",
                     f"{summary.mean_judge_input_tokens:.0f}",
@@ -231,6 +246,7 @@ def build_report_markdown(run_logs: Iterable[RunLog]) -> str:
                 [
                     "dataset",
                     "model",
+                    "structure pruning",
                     "all-at-once tok",
                     "structure-first tok",
                     "delta",
@@ -248,6 +264,7 @@ def build_report_markdown(run_logs: Iterable[RunLog]) -> str:
                     "dataset",
                     "config",
                     "model",
+                    "pruning",
                     "bucket",
                     "runs",
                     "exact",
@@ -259,6 +276,7 @@ def build_report_markdown(run_logs: Iterable[RunLog]) -> str:
                         summary.dataset,
                         summary.config,
                         summary.model,
+                        _pruning_label(summary),
                         summary.token_bucket,
                         str(summary.runs),
                         _pct(summary.exact_step_accuracy),
@@ -271,6 +289,17 @@ def build_report_markdown(run_logs: Iterable[RunLog]) -> str:
         )
 
     return "\n".join(lines) + "\n"
+
+
+def _pruning_key(run_log: RunLog) -> str:
+    max_chars = run_log.pruning.max_chars
+    return f"{run_log.pruning.mode.value}:{max_chars if max_chars is not None else '-'}"
+
+
+def _pruning_label(summary: GroupSummary) -> str:
+    if summary.pruning_max_chars is None:
+        return summary.pruning_mode
+    return f"{summary.pruning_mode}@{summary.pruning_max_chars}"
 
 
 def _summarize_group(
@@ -294,12 +323,15 @@ def _summarize_group(
         for log in labeled
         if log.metrics.joint_all_match is not None
     ]
+    first = logs[0]
 
     return GroupSummary(
         dataset=dataset,
         config=config,
         model=model,
         token_bucket=bucket,
+        pruning_mode=first.pruning.mode.value,
+        pruning_max_chars=first.pruning.max_chars,
         runs=len(logs),
         fault_runs=len(faults),
         clean_runs=len(cleans),
@@ -377,33 +409,39 @@ def _percentile(values: Sequence[float], fraction: float) -> float:
 def _token_reduction_rows(
     summaries: Sequence[GroupSummary],
 ) -> list[list[str]]:
-    lookup = {
-        (summary.dataset, summary.model, summary.config): summary
+    baseline_lookup = {
+        (summary.dataset, summary.model): summary
         for summary in summaries
         if summary.token_bucket == "all"
+        and summary.config == "all_at_once"
+        and summary.pruning_mode == "lossless"
     }
-    pairs = sorted({(summary.dataset, summary.model) for summary in summaries})
+    structured = [
+        summary
+        for summary in summaries
+        if summary.token_bucket == "all" and summary.config == "structure_first"
+    ]
     rows: list[list[str]] = []
-    for dataset, model in pairs:
-        baseline = lookup.get((dataset, model, "all_at_once"))
-        structured = lookup.get((dataset, model, "structure_first"))
-        if baseline is None or structured is None:
+    for summary in structured:
+        baseline = baseline_lookup.get((summary.dataset, summary.model))
+        if baseline is None:
             continue
         if (
             baseline.mean_judge_input_tokens <= 0
-            or structured.mean_judge_input_tokens <= 0
+            or summary.mean_judge_input_tokens <= 0
         ):
             continue
         delta = (
-            baseline.mean_judge_input_tokens - structured.mean_judge_input_tokens
+            baseline.mean_judge_input_tokens - summary.mean_judge_input_tokens
         )
         reduction = 100.0 * delta / baseline.mean_judge_input_tokens
         rows.append(
             [
-                dataset,
-                model,
+                summary.dataset,
+                summary.model,
+                _pruning_label(summary),
                 f"{baseline.mean_judge_input_tokens:.0f}",
-                f"{structured.mean_judge_input_tokens:.0f}",
+                f"{summary.mean_judge_input_tokens:.0f}",
                 f"{delta:+.0f}",
                 f"{reduction:+.1f}%",
             ]

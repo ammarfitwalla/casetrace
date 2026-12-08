@@ -50,6 +50,28 @@ class ConfigName(StrEnum):
     STRUCTURE_FIRST_ABSTAIN = "structure_first_abstain"
 
 
+class PruningMode(StrEnum):
+    """Whether lossy context truncation was part of a run."""
+
+    LOSSLESS = "lossless"
+    TRUNCATED = "truncated"
+    UNKNOWN = "unknown"
+
+
+class PruningInfo(BaseModel):
+    """The pruning policy recorded on a run log.
+
+    ``UNKNOWN`` is the default for older logs that predate this field; it must
+    not be interpreted as lossless.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    mode: PruningMode = PruningMode.UNKNOWN
+    max_chars: int | None = None
+    truncated_steps: int = 0
+
+
 class Step(BaseModel):
     """One recorded step in a multi-agent trajectory.
 
@@ -224,6 +246,7 @@ class RunLog(BaseModel):
     trace_steps: int = 0
     trace_tokens: int = 0
     token_bucket: str = "short_lt_3k"
+    pruning: PruningInfo = Field(default_factory=PruningInfo)
     ground_truth: GroundTruth = Field(default_factory=GroundTruth)
     prediction: Verdict
     metrics: Metrics = Field(default_factory=Metrics)
@@ -234,6 +257,8 @@ __all__ = [
     "ConfigName",
     "GroundTruth",
     "Metrics",
+    "PruningInfo",
+    "PruningMode",
     "RunLog",
     "Step",
     "StepKind",

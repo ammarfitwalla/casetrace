@@ -26,8 +26,19 @@ from .adapters import (
     parse_trajectory,
 )
 from .attributor import AttributionResult
-from .eval import EvalOutcome, ProgressCallback, make_judge, run_evaluation
-from .graph import DependencyGraph
+from .eval import (
+    EvalOutcome,
+    ProgressCallback,
+    make_judge,
+    run_evaluation,
+    run_id_for,
+)
+from .graph import (
+    DependencyGraph,
+    ReferenceIssue,
+    ReferenceValidationError,
+    validate_references,
+)
 from .providers import create_provider
 from .providers.base import Provider
 from .report import GroupSummary, build_report_markdown, load_run_logs, summarize
@@ -102,6 +113,30 @@ class Attribution:
 
         return self.result.reduction_pct
 
+    @property
+    def max_chars(self) -> int | None:
+        """The explicit lossy truncation limit, or ``None`` when lossless."""
+
+        return self.result.max_chars
+
+    @property
+    def truncated_steps(self) -> tuple[int, ...]:
+        """Step indices whose tool payloads were shortened."""
+
+        return self.result.truncated_steps
+
+    @property
+    def pruning_warnings(self) -> tuple[str, ...]:
+        """Warnings emitted by the deterministic pruning step."""
+
+        return self.result.pruning_warnings
+
+    @property
+    def reference_issues(self) -> tuple[ReferenceIssue, ...]:
+        """Dangling, self, or forward references found in the trace."""
+
+        return self.graph.reference_issues
+
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-ready representation of the attribution."""
 
@@ -124,6 +159,14 @@ class Attribution:
                 "output_tokens": self.result.output_tokens,
                 "latency_ms": self.result.latency_ms,
             },
+            "pruning": {
+                "max_chars": self.max_chars,
+                "truncated_steps": list(self.truncated_steps),
+                "warnings": list(self.pruning_warnings),
+            },
+            "reference_issues": [
+                issue.to_dict() for issue in self.reference_issues
+            ],
         }
         if self.run_log is not None:
             payload["run_log"] = self.run_log.model_dump(mode="json")
@@ -147,6 +190,8 @@ class Evaluation:
     run_logs: tuple[RunLog, ...]
     overall: tuple[GroupSummary, ...]
     by_token_bucket: tuple[GroupSummary, ...]
+    max_chars: int | None = None
+    reference_issues: tuple[tuple[str, tuple[ReferenceIssue, ...]], ...] = ()
 
     @property
     def summary(self) -> GroupSummary | None:
@@ -174,6 +219,14 @@ class Evaluation:
             "by_token_bucket": [
                 item.model_dump(mode="json") for item in self.by_token_bucket
             ],
+            "pruning": {"max_chars": self.max_chars},
+            "reference_issues": [
+                {
+                    "trace_id": trace_id,
+                    "issues": [issue.to_dict() for issue in issues],
+                }
+                for trace_id, issues in self.reference_issues
+            ],
         }
 
     def to_json(self, *, indent: int | None = 2) -> str:
@@ -189,12 +242,14 @@ def attribute(
     provider: Provider | str | None = "stub",
     model: str | None = None,
     out: str | Path | None = None,
+    max_chars: int | None = None,
+    strict_references: bool = False,
 ) -> Attribution:
     """Attribute one trace to an agent, step, and error mode.
 
     Args:
         source: A :class:`Trajectory`, a decoded JSON object, or a path to a
-            JSON/JSONL file.
+            JSON/JSONL file containing exactly one trace.
         config: ``structure_first`` (default), ``all_at_once``,
             ``binary_search``, or ``step_by_step``.
         provider: ``stub`` (default, offline), a provider name, a
@@ -203,26 +258,42 @@ def attribute(
             model, or ``stub`` for the offline judge.
         out: Optional JSONL path. When given, one protocol-shaped run log is
             appended and exposed as :attr:`Attribution.run_log`.
+        max_chars: Optional lossy truncation limit for ``structure_first``.
+            ``None`` (the default) keeps the full trace context. ``0`` also
+            disables truncation.
+        strict_references: Raise :class:`ReferenceValidationError` if the
+            trace contains dangling, self, or forward references.
 
     Returns:
         An :class:`Attribution` with the verdict, graph, token accounting,
         and optional run log.
 
     Raises:
-        AdapterError: The source cannot be read or validated.
+        AdapterError: The source cannot be read or validated, or contains more
+            than one trace.
         ProviderError: The provider is unknown or misconfigured.
-        ValueError: The config is unsupported.
+        ReferenceValidationError: Strict reference validation failed.
+        ValueError: The config is unsupported or ``max_chars`` is invalid.
     """
 
     trajectory = _coerce_trajectory(source)
+    issues = validate_references(trajectory)
+    if strict_references and issues:
+        raise ReferenceValidationError(issues)
     config_value = _resolve_config(config)
     resolved, model_label = _resolve_provider(provider, model)
-    judge = make_judge(config_value, resolved)
+    judge = make_judge(config_value, resolved, max_chars=max_chars)
     result = judge.attribute(trajectory)
 
     run_log: RunLog | None = None
     if out is not None:
-        run_log = build_run_log(trajectory, config_value, result, model=model_label)
+        run_log = build_run_log(
+            trajectory,
+            config_value,
+            result,
+            model=model_label,
+            run_id=run_id_for(trajectory, config_value, max_chars=max_chars),
+        )
         append_run_log(out, run_log)
 
     return Attribution(
@@ -247,6 +318,8 @@ def evaluate(
     resume: bool = True,
     overwrite: bool = False,
     progress: ProgressCallback | None = None,
+    max_chars: int | None = None,
+    strict_references: bool = False,
 ) -> Evaluation:
     """Batch-evaluate a dataset and return aggregated summaries.
 
@@ -273,6 +346,10 @@ def evaluate(
             ``resume``. Only meaningful when ``out`` is given.
         progress: Optional callback called as
             ``(position, total, trajectory, result_or_none)``.
+        max_chars: Optional lossy truncation limit for ``structure_first``.
+            ``None`` (the default) keeps full context for every run.
+        strict_references: Validate every selected trace before any run and
+            raise :class:`ReferenceValidationError` on invalid references.
 
     Returns:
         An :class:`Evaluation` with run logs and overall/per-bucket summaries.
@@ -280,7 +357,9 @@ def evaluate(
     Raises:
         AdapterError: The dataset path cannot be read or validated.
         ProviderError: The provider is unknown or misconfigured.
-        ValueError: The dataset name, data, split, config, or limit is invalid.
+        ReferenceValidationError: Strict reference validation failed.
+        ValueError: The dataset name, data, split, config, limit, or
+            ``max_chars`` is invalid.
     """
 
     dataset_name, trajectories = _resolve_dataset(source, data=data, split=split)
@@ -290,6 +369,17 @@ def evaluate(
         trajectories = trajectories[:limit]
     if not trajectories:
         raise ValueError("the selected dataset is empty")
+
+    reference_issues = tuple(
+        (trajectory.id, issues)
+        for trajectory in trajectories
+        if (issues := validate_references(trajectory))
+    )
+    if strict_references and reference_issues:
+        all_issues = tuple(
+            issue for _, issues in reference_issues for issue in issues
+        )
+        raise ReferenceValidationError(all_issues)
 
     config_value = _resolve_config(config)
     resolved, model_label = _resolve_provider(provider, model)
@@ -303,11 +393,13 @@ def evaluate(
         resume=resume,
         overwrite=overwrite,
         progress=progress,
+        max_chars=max_chars,
     )
 
     if out is not None:
         run_ids = {
-            f"{trajectory.id}:{config_value.value}" for trajectory in trajectories
+            run_id_for(trajectory, config_value, max_chars=max_chars)
+            for trajectory in trajectories
         }
         run_logs = tuple(
             run_log
@@ -326,6 +418,8 @@ def evaluate(
         run_logs=run_logs,
         overall=tuple(summarize(run_logs, by_bucket=False)),
         by_token_bucket=tuple(summarize(run_logs, by_bucket=True)),
+        max_chars=max_chars,
+        reference_issues=reference_issues,
     )
 
 

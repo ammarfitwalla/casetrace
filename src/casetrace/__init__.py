@@ -37,11 +37,14 @@ from .graph import (
     DependencyGraph,
     GraphEdge,
     PruneResult,
+    ReferenceIssue,
+    ReferenceValidationError,
     build_graph,
     count_tokens,
     prune_trajectory,
     render_context,
     step_tokens,
+    validate_references,
 )
 from .metrics import macro_f1, score_verdict, token_bucket
 from .providers import (
@@ -56,6 +59,8 @@ from .schemas import (
     ConfigName,
     GroundTruth,
     Metrics,
+    PruningInfo,
+    PruningMode,
     RunLog,
     Step,
     StepKind,
@@ -93,8 +98,12 @@ __all__ = [
     "GroupSummary",
     "Metrics",
     "PruneResult",
+    "PruningInfo",
+    "PruningMode",
     "Provider",
     "ProviderError",
+    "ReferenceIssue",
+    "ReferenceValidationError",
     "RunLog",
     "SplitManifest",
     "Step",
@@ -134,5 +143,6 @@ __all__ = [
     "step_tokens",
     "summarize",
     "token_bucket",
+    "validate_references",
     "write_split_manifest",
 ]

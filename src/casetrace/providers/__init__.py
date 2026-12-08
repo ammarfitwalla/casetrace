@@ -12,6 +12,7 @@ DEFAULT_MODELS: dict[str, str] = {
     "gemini": "gemini-2.5-flash",
     "openai": "gpt-4o-mini",
     "anthropic": "claude-3-5-haiku-latest",
+    "nvidia": "nvidia/nemotron-3.5-super-vl-120b-a12b",
 }
 
 
@@ -33,8 +34,12 @@ def create_provider(name: str, model: str | None = None) -> Provider | None:
         from .anthropic import AnthropicProvider
 
         return AnthropicProvider(model=model or DEFAULT_MODELS["anthropic"])
+    if key == "nvidia":
+        from .nvidia import NvidiaProvider
+
+        return NvidiaProvider(model=model or DEFAULT_MODELS["nvidia"])
     raise ProviderError(
-        f"unknown provider {name!r}; choose one of: stub, gemini, openai, anthropic"
+        f"unknown provider {name!r}; choose one of: stub, gemini, openai, nvidia, anthropic"
     )
 
 

@@ -11,6 +11,8 @@ from casetrace import (
     ConfigName,
     Evaluation,
     ProviderError,
+    ReferenceValidationError,
+    Trajectory,
     VerdictType,
     attribute,
     build_report,
@@ -31,6 +33,8 @@ def test_curated_namespace_is_exported() -> None:
         "ConfigName",
         "Evaluation",
         "ProviderError",
+        "ReferenceIssue",
+        "ReferenceValidationError",
         "Trajectory",
         "Verdict",
         "VerdictType",
@@ -67,6 +71,10 @@ def test_attribute_from_path_is_in_memory() -> None:
     assert attribution.verdict.agent == "tool_executor"
     assert attribution.run_log is None
     assert attribution.original_tokens >= attribution.pruned_tokens
+    assert attribution.max_chars is None
+    assert attribution.truncated_steps == ()
+    assert attribution.saved_tokens == 0
+    assert attribution.reference_issues == ()
 
     payload = attribution.to_dict()
     assert payload["trace_id"] == attribution.trajectory.id
@@ -74,8 +82,71 @@ def test_attribute_from_path_is_in_memory() -> None:
     assert payload["model"] == "stub"
     assert payload["verdict"]["verdict"] == "FAULT"
     assert payload["graph"]["edges"]
+    assert payload["pruning"]["max_chars"] is None
+    assert payload["reference_issues"] == []
     assert "run_log" not in payload
     assert json.loads(attribution.to_json()) == payload
+
+
+def test_attribute_opt_in_pruning_is_recorded(tmp_path: Path) -> None:
+    out = tmp_path / "runs.jsonl"
+    attribution = attribute(FAULT, max_chars=400, out=out)
+
+    assert attribution.max_chars == 400
+    assert attribution.truncated_steps == (4,)
+    assert attribution.saved_tokens > 0
+    assert attribution.run_log is not None
+    assert attribution.run_log.pruning.mode.value == "truncated"
+    assert attribution.run_log.pruning.max_chars == 400
+    assert ":max_chars=400" in attribution.run_log.run_id
+
+    record = json.loads(out.read_text(encoding="utf-8").strip())
+    assert record["pruning"]["mode"] == "truncated"
+    assert record["pruning"]["max_chars"] == 400
+    assert record["run_id"].endswith(":max_chars=400")
+
+
+def test_attribute_rejects_max_chars_outside_structure_first() -> None:
+    with pytest.raises(ValueError, match="only supported with the structure_first"):
+        attribute(FAULT, config="all_at_once", max_chars=400)
+
+
+def test_attribute_rejects_multi_trace_path(tmp_path: Path) -> None:
+    path = tmp_path / "multi.jsonl"
+    path.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {"id": "one", "steps": [{"index": 0, "agent": "a"}]}
+                ),
+                json.dumps(
+                    {"id": "two", "steps": [{"index": 0, "agent": "b"}]}
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(AdapterError, match="found 2 traces"):
+        attribute(path)
+
+
+def test_attribute_reference_diagnostics_and_strict_mode() -> None:
+    payload = {
+        "id": "bad-refs",
+        "steps": [
+            {"index": 0, "agent": "a", "content": "ok"},
+            {"index": 1, "agent": "a", "references": [99]},
+        ],
+    }
+
+    attribution = attribute(payload)
+    assert [issue.code for issue in attribution.reference_issues] == ["dangling"]
+    assert attribution.to_dict()["reference_issues"][0]["reference"] == 99
+
+    with pytest.raises(ReferenceValidationError, match="missing step 99"):
+        attribute(payload, strict_references=True)
 
 
 def test_attribute_accepts_trajectory_and_mapping() -> None:
@@ -131,6 +202,8 @@ def test_attribute_writes_one_run_log(tmp_path: Path) -> None:
     record = json.loads(lines[0])
     assert record["run_id"] == attribution.run_log.run_id
     assert record["prediction"]["verdict"] == "FAULT"
+    assert record["pruning"]["mode"] == "lossless"
+    assert record["pruning"]["max_chars"] is None
     assert attribution.to_dict()["run_log"]["run_id"] == record["run_id"]
 
 
@@ -195,6 +268,48 @@ def test_evaluate_accepts_a_single_trajectory() -> None:
     assert evaluation.summary is not None
     assert evaluation.summary.runs == 1
     assert len(evaluation.run_logs) == 1
+
+
+def test_evaluate_exposes_pruning_and_reference_metadata() -> None:
+    trajectory = {
+        "id": "bad-refs",
+        "steps": [
+            {"index": 0, "agent": "a", "content": "ok"},
+            {
+                "index": 1,
+                "agent": "a",
+                "kind": "tool_result",
+                "tool_output": ("x" * 1000) + " fact " + ("y" * 1000),
+                "references": [1],
+            },
+        ],
+    }
+
+    evaluation = evaluate([Trajectory.model_validate(trajectory)])
+
+    assert evaluation.max_chars is None
+    assert evaluation.reference_issues
+    assert evaluation.reference_issues[0][0] == "bad-refs"
+    assert evaluation.to_dict()["reference_issues"][0]["issues"][0]["code"] == "self"
+    assert evaluation.run_logs[0].pruning.mode.value == "lossless"
+
+
+def test_evaluate_strict_references_fails_before_writing(tmp_path: Path) -> None:
+    trajectory = Trajectory.model_validate(
+        {
+            "id": "bad-refs",
+            "steps": [
+                {"index": 0, "agent": "a", "content": "ok"},
+                {"index": 1, "agent": "a", "references": [99]},
+            ],
+        }
+    )
+    out = tmp_path / "runs.jsonl"
+
+    with pytest.raises(ReferenceValidationError, match="missing step 99"):
+        evaluate([trajectory], out=out, strict_references=True)
+
+    assert not out.exists()
 
 
 def test_invalid_config_and_limit_raise_value_error() -> None:

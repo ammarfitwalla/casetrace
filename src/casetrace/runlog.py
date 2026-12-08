@@ -10,6 +10,8 @@ from .schemas import (
     ConfigName,
     GroundTruth,
     Metrics,
+    PruningInfo,
+    PruningMode,
     RunLog,
     SystemsCost,
     Trajectory,
@@ -34,6 +36,12 @@ def build_run_log(
         metrics = score_verdict(result.verdict, ground_truth)
 
     trace_tokens = result.original_tokens
+    lossy = result.max_chars is not None and result.max_chars > 0
+    pruning = PruningInfo(
+        mode=PruningMode.TRUNCATED if lossy else PruningMode.LOSSLESS,
+        max_chars=result.max_chars if lossy else None,
+        truncated_steps=len(result.truncated_steps),
+    )
     return RunLog(
         run_id=run_id or f"{trajectory.id}:{config.value}",
         dataset=trajectory.dataset,
@@ -42,6 +50,7 @@ def build_run_log(
         trace_steps=len(trajectory.steps),
         trace_tokens=trace_tokens,
         token_bucket=token_bucket(trace_tokens),
+        pruning=pruning,
         ground_truth=ground_truth or GroundTruth(),
         prediction=result.verdict,
         metrics=metrics,

@@ -56,14 +56,48 @@ def load_trajectories(path: str | Path) -> list[Trajectory]:
     return [parse_trajectory(record) for record in _read_json_records(source)]
 
 
-def load_trajectory(path: str | Path) -> Trajectory:
-    """Load the first trajectory in ``path``.
+def load_trajectory(
+    path: str | Path,
+    *,
+    index: int | None = None,
+    trace_id: str | None = None,
+) -> Trajectory:
+    """Load exactly one trajectory from ``path``.
 
-    The CLI operates on one trace at a time; use :func:`load_trajectories`
-    for batch work.
+    A file containing multiple records is rejected unless ``index`` (0-based)
+    or ``trace_id`` selects one. Use :func:`load_trajectories` for batch work.
     """
 
-    return load_trajectories(path)[0]
+    if index is not None and trace_id is not None:
+        raise AdapterError("pass either index or trace_id, not both")
+
+    trajectories = load_trajectories(path)
+    source = Path(path)
+    if index is not None:
+        if index < 0 or index >= len(trajectories):
+            raise AdapterError(
+                f"trace index {index} is out of range for {source} "
+                f"({len(trajectories)} traces)"
+            )
+        return trajectories[index]
+    if trace_id is not None:
+        matches = [
+            trajectory for trajectory in trajectories if trajectory.id == trace_id
+        ]
+        if not matches:
+            raise AdapterError(f"trace id {trace_id!r} not found in {source}")
+        if len(matches) > 1:
+            raise AdapterError(
+                f"trace id {trace_id!r} is not unique in {source}"
+            )
+        return matches[0]
+    if len(trajectories) != 1:
+        raise AdapterError(
+            f"found {len(trajectories)} traces in {source}; load_trajectory "
+            "accepts one. Use load_trajectories for batch work, or pass index= "
+            "or trace_id= to select one."
+        )
+    return trajectories[0]
 
 
 def load_controlled_suite() -> list[Trajectory]:

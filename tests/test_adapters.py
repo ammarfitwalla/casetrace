@@ -18,7 +18,17 @@ def test_load_jsonl(tmp_path: Path) -> None:
     )
     trajectories = load_trajectories(path)
     assert [trajectory.id for trajectory in trajectories] == ["one", "two"]
-    assert load_trajectory(path).id == "one"
+    assert load_trajectory(path, index=0).id == "one"
+    assert load_trajectory(path, trace_id="two").id == "two"
+
+    with pytest.raises(AdapterError, match="found 2 traces"):
+        load_trajectory(path)
+    with pytest.raises(AdapterError, match="out of range"):
+        load_trajectory(path, index=2)
+    with pytest.raises(AdapterError, match="not found"):
+        load_trajectory(path, trace_id="missing")
+    with pytest.raises(AdapterError, match="not both"):
+        load_trajectory(path, index=0, trace_id="one")
 
 
 def test_load_single_pretty_object(tmp_path: Path) -> None:
@@ -33,6 +43,8 @@ def test_load_json_array(tmp_path: Path) -> None:
         json.dumps([_payload("a"), _payload("b")]), encoding="utf-8"
     )
     assert [trajectory.id for trajectory in load_trajectories(path)] == ["a", "b"]
+    with pytest.raises(AdapterError, match="found 2 traces"):
+        load_trajectory(path)
 
 
 def test_empty_file_raises(tmp_path: Path) -> None:

@@ -28,9 +28,12 @@ from .attributor import AttributionError, AttributionResult
 from .graph import (
     DependencyGraph,
     PruneResult,
+    ReferenceIssue,
+    ReferenceValidationError,
     build_graph,
     prune_trajectory,
     step_tokens,
+    validate_references,
 )
 from .providers.base import ProviderError
 from .report import GroupSummary, load_run_logs, summarize
@@ -53,22 +56,57 @@ _SAMPLE_TRACES: dict[str, str] = {
 @app.command()
 def graph(
     trace: Annotated[Path, typer.Argument(help="Path to a trajectory JSON or JSONL file")],
+    trace_index: Annotated[
+        int | None,
+        typer.Option(
+            "--trace-index",
+            help="Select a 0-based trace position when the file contains several",
+        ),
+    ] = None,
+    trace_id: Annotated[
+        str | None,
+        typer.Option(
+            "--trace-id",
+            help="Select a trace by its 'id' when the file contains several",
+        ),
+    ] = None,
     as_json: Annotated[
         bool, typer.Option("--json", help="Emit machine-readable JSON instead of tables")
     ] = False,
     max_chars: Annotated[
-        int,
+        int | None,
         typer.Option(
             "--max-chars",
-            help="Truncate unreferenced tool payloads beyond this many characters",
+            help=(
+                "Opt in to lossy truncation of unreferenced tool payloads. "
+                "Omit for lossless full context."
+            ),
         ),
-    ] = 400,
+    ] = None,
+    strict_references: Annotated[
+        bool,
+        typer.Option(
+            "--strict-references",
+            help="Fail instead of warning on dangling, self, or forward references",
+        ),
+    ] = False,
 ) -> None:
     """Print the handoff/tool-dependency graph and pruning savings (no LLM call)."""
 
-    trajectory = _load_trajectory(trace)
+    trajectory = _load_trajectory(trace, index=trace_index, trace_id=trace_id)
+    reference_issues = validate_references(trajectory)
+    if strict_references and reference_issues:
+        _fail(str(ReferenceValidationError(reference_issues)))
+    if not as_json:
+        _print_reference_warnings(reference_issues)
+
     dependency_graph = build_graph(trajectory)
-    pruned = prune_trajectory(trajectory, max_chars=max_chars)
+    try:
+        pruned = prune_trajectory(trajectory, max_chars=max_chars)
+    except ValueError as exc:
+        _fail(str(exc))
+    if not as_json:
+        _print_pruning_warnings(pruned.warnings)
 
     if as_json:
         payload = {
@@ -89,7 +127,14 @@ def graph(
                 "saved": pruned.saved_tokens,
                 "reduction_pct": round(pruned.reduction_pct, 1),
             },
+            "pruning": {
+                "max_chars": pruned.max_chars,
+                "warnings": list(pruned.warnings),
+            },
             "truncated_steps": list(pruned.truncated_steps),
+            "reference_issues": [
+                issue.to_dict() for issue in reference_issues
+            ],
         }
         typer.echo(json.dumps(payload, indent=2))
         return
@@ -100,6 +145,20 @@ def graph(
 @app.command()
 def analyze(
     trace: Annotated[Path, typer.Argument(help="Path to a trajectory JSON or JSONL file")],
+    trace_index: Annotated[
+        int | None,
+        typer.Option(
+            "--trace-index",
+            help="Select a 0-based trace position when the file contains several",
+        ),
+    ] = None,
+    trace_id: Annotated[
+        str | None,
+        typer.Option(
+            "--trace-id",
+            help="Select a trace by its 'id' when the file contains several",
+        ),
+    ] = None,
     mode: Annotated[
         str,
         typer.Option(
@@ -112,7 +171,7 @@ def analyze(
     ] = "structure_first",
     provider: Annotated[
         str,
-        typer.Option("--provider", help="stub | gemini | openai | anthropic"),
+        typer.Option("--provider", help="stub | gemini | openai | nvidia | anthropic"),
     ] = "stub",
     model: Annotated[
         str | None,
@@ -122,19 +181,46 @@ def analyze(
         Path | None,
         typer.Option("--out", help="Append a protocol-shaped JSONL run log to this file"),
     ] = None,
+    max_chars: Annotated[
+        int | None,
+        typer.Option(
+            "--max-chars",
+            help=(
+                "Opt in to lossy truncation of unreferenced tool payloads "
+                "(structure_first only). Omit for lossless full context."
+            ),
+        ),
+    ] = None,
+    strict_references: Annotated[
+        bool,
+        typer.Option(
+            "--strict-references",
+            help="Fail instead of warning on dangling, self, or forward references",
+        ),
+    ] = False,
     as_json: Annotated[
         bool, typer.Option("--json", help="Emit machine-readable JSON instead of a panel")
     ] = False,
 ) -> None:
     """Attribute one trace to an agent, step, and error mode."""
 
+    trajectory = _load_trajectory(trace, index=trace_index, trace_id=trace_id)
+    if strict_references:
+        issues = validate_references(trajectory)
+        if issues:
+            _fail(str(ReferenceValidationError(issues)))
     attribution = _attribute_trace(
-        trace,
+        trajectory,
         config=mode,
         provider=provider,
         model=model,
         out=out,
+        max_chars=max_chars,
+        strict_references=strict_references,
     )
+    if not as_json:
+        _print_reference_warnings(attribution.reference_issues)
+        _print_pruning_warnings(attribution.pruning_warnings)
     _emit_attribution(
         attribution,
         out=out,
@@ -183,7 +269,7 @@ def eval_command(
     ] = "structure_first",
     provider: Annotated[
         str,
-        typer.Option("--provider", help="stub | gemini | openai | anthropic"),
+        typer.Option("--provider", help="stub | gemini | openai | nvidia | anthropic"),
     ] = "stub",
     model: Annotated[
         str | None,
@@ -207,6 +293,23 @@ def eval_command(
     overwrite: Annotated[
         bool,
         typer.Option("--overwrite", help="Truncate --out before running"),
+    ] = False,
+    max_chars: Annotated[
+        int | None,
+        typer.Option(
+            "--max-chars",
+            help=(
+                "Opt in to lossy truncation of unreferenced tool payloads "
+                "(structure_first only). Omit for lossless full context."
+            ),
+        ),
+    ] = None,
+    strict_references: Annotated[
+        bool,
+        typer.Option(
+            "--strict-references",
+            help="Fail before writing any logs on invalid references",
+        ),
     ] = False,
     as_json: Annotated[
         bool,
@@ -252,9 +355,20 @@ def eval_command(
             resume=resume,
             overwrite=overwrite,
             progress=None if as_json else _print_eval_progress,
+            max_chars=max_chars,
+            strict_references=strict_references,
         )
     except (AttributionError, ProviderError, ValueError) as exc:
         _fail(str(exc))
+
+    if not as_json:
+        _print_reference_warnings_flat(
+            [
+                issue
+                for _, issues in evaluation.reference_issues
+                for issue in issues
+            ]
+        )
 
     overall = evaluation.summary
     display_dataset = (
@@ -269,6 +383,14 @@ def eval_command(
             "skipped": evaluation.outcome.skipped,
             "written": evaluation.outcome.written,
             "out": str(out),
+            "pruning": {"max_chars": evaluation.max_chars},
+            "reference_issues": [
+                {
+                    "trace_id": trace_id,
+                    "issues": [issue.to_dict() for issue in issues],
+                }
+                for trace_id, issues in evaluation.reference_issues
+            ],
             "summary": overall.model_dump(mode="json") if overall else None,
         }
         typer.echo(json.dumps(payload, indent=2))
@@ -381,6 +503,8 @@ def _attribute_trace(
     provider: str,
     model: str | None = None,
     out: Path | None = None,
+    max_chars: int | None = None,
+    strict_references: bool = False,
 ) -> Attribution:
     try:
         return attribute_trace(
@@ -389,6 +513,8 @@ def _attribute_trace(
             provider=provider,
             model=model,
             out=out,
+            max_chars=max_chars,
+            strict_references=strict_references,
         )
     except (AttributionError, ProviderError, ValueError) as exc:
         _fail(str(exc))
@@ -417,6 +543,14 @@ def _emit_attribution(
                 "output_tokens": attribution.result.output_tokens,
                 "latency_ms": attribution.result.latency_ms,
             },
+            "pruning": {
+                "max_chars": attribution.max_chars,
+                "truncated_steps": list(attribution.truncated_steps),
+                "warnings": list(attribution.pruning_warnings),
+            },
+            "reference_issues": [
+                issue.to_dict() for issue in attribution.reference_issues
+            ],
         }
         if include_graph:
             payload["graph"] = attribution.graph.to_dict()
@@ -484,9 +618,14 @@ def _token_payload(result: AttributionResult) -> dict[str, int | float]:
     }
 
 
-def _load_trajectory(path: Path) -> Trajectory:
+def _load_trajectory(
+    path: Path,
+    *,
+    index: int | None = None,
+    trace_id: str | None = None,
+) -> Trajectory:
     try:
-        return load_trajectory(path)
+        return load_trajectory(path, index=index, trace_id=trace_id)
     except (AdapterError, OSError) as exc:
         _fail(str(exc))
 
@@ -496,6 +635,27 @@ def _load_run_logs(path: Path) -> list[RunLog]:
         return load_run_logs(path)
     except (OSError, ValueError) as exc:
         _fail(str(exc))
+
+
+def _print_reference_warnings_flat(issues: list[ReferenceIssue]) -> None:
+    if not issues:
+        return
+    err_console.print(
+        f"[yellow]warning:[/] {len(issues)} invalid reference(s) detected"
+    )
+    for issue in issues[:3]:
+        err_console.print(f"  - {issue}")
+    if len(issues) > 3:
+        err_console.print(f"  - ... and {len(issues) - 3} more")
+
+
+def _print_reference_warnings(issues: tuple[ReferenceIssue, ...]) -> None:
+    _print_reference_warnings_flat(list(issues))
+
+
+def _print_pruning_warnings(warnings: tuple[str, ...]) -> None:
+    for warning in warnings:
+        err_console.print(f"[yellow]warning:[/] {warning}")
 
 
 def _print_eval_progress(

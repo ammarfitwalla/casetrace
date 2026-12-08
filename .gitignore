@@ -11,3 +11,4 @@ build/
 .casetrace/
 /data/
 /results/
+/who_and_when_parquet/

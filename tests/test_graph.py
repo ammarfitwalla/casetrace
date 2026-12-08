@@ -4,6 +4,7 @@ from casetrace.graph import (
     estimate_tokens,
     prune_trajectory,
     render_context,
+    validate_references,
 )
 from casetrace.schemas import Trajectory
 
@@ -115,3 +116,82 @@ def test_token_helpers() -> None:
     assert estimate_tokens("") == 0
     assert estimate_tokens("abcd") == 1
     assert count_tokens("hello world") > 0
+
+
+def test_pruning_is_lossless_by_default() -> None:
+    trace = Trajectory.model_validate(
+        {
+            "id": "flat",
+            "steps": [
+                {
+                    "index": 0,
+                    "agent": "executor",
+                    "kind": "tool_result",
+                    "tool_output": ("x" * 1000) + " decisive " + ("y" * 1000),
+                }
+            ],
+        }
+    )
+
+    result = prune_trajectory(trace)
+
+    assert result.max_chars is None
+    assert result.truncated_steps == ()
+    assert result.warnings == ()
+    assert result.trajectory.steps[0].tool_output == trace.steps[0].tool_output
+    assert result.original_tokens == result.pruned_tokens
+
+
+def test_explicit_pruning_warns_on_flat_trace() -> None:
+    trace = Trajectory.model_validate(
+        {
+            "id": "flat",
+            "steps": [
+                {
+                    "index": 0,
+                    "agent": "executor",
+                    "kind": "tool_result",
+                    "tool_output": ("x" * 1000) + " decisive " + ("y" * 1000),
+                }
+            ],
+        }
+    )
+
+    result = prune_trajectory(trace, max_chars=400)
+
+    assert result.truncated_steps == (0,)
+    assert result.warnings
+    assert "no valid references" in result.warnings[0]
+    assert "decisive" not in (result.trajectory.steps[0].tool_output or "")
+
+
+def test_invalid_references_are_diagnosed_and_excluded_from_graph() -> None:
+    trace = Trajectory.model_validate(
+        {
+            "id": "bad-refs",
+            "steps": [
+                {"index": 0, "agent": "a", "content": "start"},
+                {
+                    "index": 1,
+                    "agent": "a",
+                    "kind": "tool_result",
+                    "tool_output": "y" * 2000,
+                    "references": [1],
+                },
+                {"index": 2, "agent": "a", "references": [99]},
+                {"index": 3, "agent": "a", "references": [4]},
+                {"index": 4, "agent": "a", "content": "later"},
+            ],
+        }
+    )
+
+    issues = validate_references(trace)
+    assert [issue.code for issue in issues] == ["self", "dangling", "forward"]
+
+    graph = build_graph(trace)
+    assert graph.reference_issues == issues
+    assert not [edge for edge in graph.edges if edge.kind == "reference"]
+
+    result = prune_trajectory(trace, max_chars=100)
+    assert result.truncated_steps == (1,)
+    assert result.warnings

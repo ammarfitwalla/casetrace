@@ -30,7 +30,10 @@ class EvalOutcome:
 
 
 def make_judge(
-    config: ConfigName, provider: Provider | None
+    config: ConfigName,
+    provider: Provider | None,
+    *,
+    max_chars: int | None = None,
 ) -> (
     StructureFirstAttributor
     | AllAtOnceJudge
@@ -39,8 +42,12 @@ def make_judge(
 ):
     """Build the judge for a supported configuration."""
 
+    if max_chars is not None and config is not ConfigName.STRUCTURE_FIRST:
+        raise ValueError(
+            "max_chars is only supported with the structure_first config"
+        )
     if config is ConfigName.STRUCTURE_FIRST:
-        return StructureFirstAttributor(provider)
+        return StructureFirstAttributor(provider, max_chars=max_chars)
     if config is ConfigName.ALL_AT_ONCE:
         return AllAtOnceJudge(provider)
     if config is ConfigName.BINARY_SEARCH:
@@ -50,14 +57,28 @@ def make_judge(
     raise ValueError(f"config {config.value!r} is not implemented in this release")
 
 
-def existing_run_keys(path: str | Path) -> set[tuple[str, str]]:
-    """Return ``(run_id, model)`` keys already present in a JSONL log."""
+def run_id_for(
+    trajectory: Trajectory,
+    config: ConfigName,
+    *,
+    max_chars: int | None = None,
+) -> str:
+    """Return the resumable run ID for one trace/config/pruning policy."""
+
+    base = f"{trajectory.id}:{config.value}"
+    if max_chars is not None and max_chars > 0:
+        return f"{base}:max_chars={max_chars}"
+    return base
+
+
+def existing_run_keys(path: str | Path) -> set[tuple[str, str, str]]:
+    """Return ``(dataset, run_id, model)`` keys already present in a JSONL log."""
 
     source = Path(path)
     if not source.exists():
         return set()
 
-    keys: set[tuple[str, str]] = set()
+    keys: set[tuple[str, str, str]] = set()
     for line in source.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
@@ -71,8 +92,13 @@ def existing_run_keys(path: str | Path) -> set[tuple[str, str]]:
             continue
         run_id = record.get("run_id")
         model = record.get("model")
-        if isinstance(run_id, str) and isinstance(model, str):
-            keys.add((run_id, model))
+        dataset = record.get("dataset")
+        if (
+            isinstance(run_id, str)
+            and isinstance(model, str)
+            and isinstance(dataset, str)
+        ):
+            keys.add((dataset, run_id, model))
     return keys
 
 
@@ -86,15 +112,16 @@ def run_evaluation(
     resume: bool = True,
     overwrite: bool = False,
     progress: ProgressCallback | None = None,
+    max_chars: int | None = None,
 ) -> EvalOutcome:
     """Attribute every trajectory and optionally append protocol-shaped logs.
 
     With ``out=None`` the run is fully in memory and the produced logs are
     returned on :attr:`EvalOutcome.run_logs`. When ``out`` is a path the output
-    is append-only by default. With ``resume=True`` any ``(run_id, model)``
-    pair already in ``out`` is skipped, which makes a long real-provider run
-    restartable. ``overwrite=True`` truncates ``out`` first and takes precedence
-    over ``resume``.
+    is append-only by default. With ``resume=True`` any matching
+    ``(run_id, model)`` pair already in ``out`` is skipped, which makes a long
+    real-provider run restartable. ``overwrite=True`` truncates ``out`` first
+    and takes precedence over ``resume``.
     """
 
     destination = Path(out) if out is not None else None
@@ -107,7 +134,7 @@ def run_evaluation(
         if destination is not None and resume and not overwrite
         else set()
     )
-    judge = make_judge(config, provider)
+    judge = make_judge(config, provider, max_chars=max_chars)
 
     processed = 0
     skipped = 0
@@ -117,8 +144,8 @@ def run_evaluation(
 
     for position, trajectory in enumerate(trajectories, start=1):
         processed += 1
-        run_id = f"{trajectory.id}:{config.value}"
-        if (run_id, model) in existing:
+        run_id = run_id_for(trajectory, config, max_chars=max_chars)
+        if (trajectory.dataset, run_id, model) in existing:
             skipped += 1
             if progress is not None:
                 progress(position, total, trajectory, None)
@@ -147,4 +174,5 @@ __all__ = [
     "existing_run_keys",
     "make_judge",
     "run_evaluation",
+    "run_id_for",
 ]

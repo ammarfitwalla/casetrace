@@ -37,6 +37,7 @@ dependencies = [
 [project.optional-dependencies]
 gemini = ["google-genai>=1.0"]
 openai = ["openai>=1.40"]
+nvidia = ["openai>=1.40"]
 anthropic = ["anthropic>=0.39"]
 tokens = ["tiktoken>=0.7"]
 

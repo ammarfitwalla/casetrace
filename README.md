@@ -7,10 +7,11 @@
 
 **A flight recorder for multi-agent AI systems.** CaseTrace reads a multi-agent
 execution trace, builds a deterministic map of agent handoffs and tool
-dependencies, prunes unreferenced noise, and then asks a structured judge:
+dependencies, and asks a structured judge:
 *which agent, at which step, and what kind of error caused this run to fail?*
 It can also answer **NO_FAULT** on healthy runs and **ABSTAIN** when the
-evidence is insufficient.
+evidence is insufficient. Context truncation is optional and lossy; the default
+is lossless.
 
 > **Status: v0.4.0.** This release adds local Who&When v1 and Who&When Pro
 > adapters, the `binary_search` and `step_by_step` baselines, and deterministic
@@ -38,6 +39,7 @@ With an optional model provider:
 ```bash
 python -m pip install "casetrace[gemini]"
 python -m pip install "casetrace[openai]"
+python -m pip install "casetrace[nvidia]"
 python -m pip install "casetrace[anthropic]"
 ```
 
@@ -83,6 +85,22 @@ Append a protocol-shaped JSONL log for later reporting:
 ```bash
 casetrace analyze path/to/trace.jsonl --out results/runs.jsonl
 ```
+
+Context is **lossless by default**. To explicitly opt into the lossy
+experiment that shortens large, unreferenced tool outputs, pass
+`--max-chars` (available only with `structure_first`):
+
+```bash
+casetrace analyze path/to/trace.jsonl --max-chars 400 --out results/pruned.jsonl
+casetrace graph path/to/trace.jsonl --max-chars 400 --json
+```
+
+Pruning keeps every step index, agent, status, and causal edge, but it can
+remove evidence. Flat logs with no usable `references` are especially risky;
+CaseTrace warns on stderr and records the policy in every run log. Use
+`--strict-references` to reject dangling, self, or forward references before a
+run. When a file contains several traces, select one with `--trace-index` or
+`--trace-id`; `analyze` and `graph` refuse to silently pick the first.
 
 Batch-evaluate the bundled controlled suite and build a report:
 
@@ -162,6 +180,22 @@ attribution = attribute(
     out="results/runs.jsonl",
 )
 assert attribution.run_log is not None
+assert attribution.run_log.pruning.mode.value == "lossless"
+```
+
+Lossy truncation is opt-in and `structure_first`-only. Reference diagnostics are
+always available; strict mode raises before judging or writing:
+
+```python
+from casetrace import ReferenceValidationError
+
+attribution = attribute("path/to/trace.jsonl", max_chars=400)
+print(attribution.truncated_steps, attribution.pruning_warnings)
+
+try:
+    attribute("path/to/trace.jsonl", strict_references=True)
+except ReferenceValidationError as exc:
+    print(exc.issues)
 ```
 
 Batch-evaluate a dataset. Without `out=`, nothing is written:
@@ -198,7 +232,7 @@ in [`examples/python_api.py`](examples/python_api.py) and
 ## How it works
 
 ```
-trace JSONL ──▶ normalize ──▶ build handoff/tool graph ──▶ prune unreferenced payloads
+trace JSONL ──▶ normalize ──▶ build handoff/tool graph ──▶ optional lossy truncation
                                                               │
                                                               ▼
                                                      structured judge ──▶ verdict
@@ -211,12 +245,12 @@ trace JSONL ──▶ normalize ──▶ build handoff/tool graph ──▶ pru
 1. **Normalize** the trace into a `Trajectory` with indexed `Step`s.
 2. **Build a deterministic graph**: consecutive-agent handoffs, tool-call →
    tool-result edges, and explicit `references` between steps.
-3. **Prune** tool outputs that no later step references, while preserving every
-   step index, agent, status, and causal edge.
-4. **Judge** the pruned context (or the full context for the `all_at_once`
-   baseline) and validate the response into a strict `Verdict`.
+3. **Optionally truncate** large tool outputs that no later step references.
+   This is off by default; when enabled it preserves every step index, agent,
+   status, and causal edge but may hide evidence.
+4. **Judge** the context and validate the response into a strict `Verdict`.
 
-The graph and pruning steps never call a model, so `casetrace graph` is fully
+The graph and any pruning math never call a model, so `casetrace graph` is fully
 reproducible and free.
 
 ## Trace format
@@ -240,17 +274,24 @@ JSONL with one object per line:
 ```
 
 `references` is optional but is what lets the graph recover causal edges from a
-flat log. `metadata.ground_truth` is used only for metric scoring. It is never
-sent to a judge, and the offline `stub` no longer reads it, so benchmark and
-trace data cannot leak a hidden label into a stub run.
+flat log. A valid reference must point at a different, existing step with a
+lower index; dangling, self, and forward references are reported as diagnostics
+and never protect a payload from explicit pruning. `metadata.ground_truth` is
+used only for metric scoring. It is never sent to a judge, and the offline
+`stub` no longer reads it, so benchmark and trace data cannot leak a hidden
+label into a stub run.
+
+A path accepted by `attribute(path)` or the single-trace CLI commands must
+contain exactly one trace. Use `--trace-index` / `--trace-id` in `graph` or
+`analyze`, or `load_trajectories()` in Python, for multi-trace files.
 
 ## CLI reference
 
 | Command | What it does |
 | --- | --- |
-| `casetrace graph TRACE [--json] [--max-chars N]` | Print the handoff/tool graph and pruning savings. No LLM call. |
-| `casetrace analyze TRACE [--mode structure_first\|all_at_once\|binary_search\|step_by_step] [--provider stub\|gemini\|openai\|anthropic] [--model ID] [--out FILE] [--json]` | Attribute one trace and optionally append a JSONL run log. |
-| `casetrace eval [--dataset controlled_mixed\|generic_jsonl\|whowhen_v1_algo\|whowhen_v1_handcrafted\|whowhen_pro_text] [--traces FILE\|DIR] [--split FILE] [--config structure_first\|all_at_once\|binary_search\|step_by_step] [--provider stub\|gemini\|openai\|anthropic] [--model ID] [--out FILE] [--limit N] [--resume\|--no-resume] [--overwrite] [--json]` | Batch-evaluate a dataset and append resumable run logs. |
+| `casetrace graph TRACE [--trace-index N\|--trace-id ID] [--json] [--max-chars N] [--strict-references]` | Print the handoff/tool graph and token accounting. Lossless unless `--max-chars` is given. No LLM call. |
+| `casetrace analyze TRACE [--trace-index N\|--trace-id ID] [--mode structure_first\|all_at_once\|binary_search\|step_by_step] [--provider stub\|gemini\|openai\|nvidia\|anthropic] [--model ID] [--max-chars N] [--strict-references] [--out FILE] [--json]` | Attribute one trace and optionally append a JSONL run log. |
+| `casetrace eval [--dataset controlled_mixed\|generic_jsonl\|whowhen_v1_algo\|whowhen_v1_handcrafted\|whowhen_pro_text] [--traces FILE\|DIR] [--split FILE] [--config structure_first\|all_at_once\|binary_search\|step_by_step] [--provider stub\|gemini\|openai\|nvidia\|anthropic] [--model ID] [--max-chars N] [--strict-references] [--out FILE] [--limit N] [--resume\|--no-resume] [--overwrite] [--json]` | Batch-evaluate a dataset and append resumable run logs. |
 | `casetrace report [--input FILE\|DIR] [--out FILE] [--json]` | Aggregate run logs into Markdown tables or JSON summaries. |
 | `casetrace demo [--trace fault\|clean] [--json]` | Run the bundled offline samples with the stub judge. |
 | `casetrace version` | Print the installed version. |
@@ -275,21 +316,23 @@ benchmark. It ships inside the wheel at `casetrace/data/controlled_mixed.jsonl`.
 ## Run log
 
 `--out` appends one JSON line per run, matching section 5 of the frozen
-protocol (`run_id`, `dataset`, `config`, `model`, `trace_*`, `ground_truth`,
-`prediction`, `metrics`, `systems_cost`). Metrics include agent match, exact and
-within-1 step match, error-mode match, joint match, false alarm, and abstention.
+protocol (`run_id`, `dataset`, `config`, `model`, `trace_*`, `pruning`,
+`ground_truth`, `prediction`, `metrics`, `systems_cost`). Metrics include agent
+match, exact and within-1 step match, error-mode match, joint match, false
+alarm, and abstention. `pruning.mode` is `lossless`, `truncated`, or `unknown`
+for older logs; reports group separately by policy and never mix them.
 
 ## Scope of v0.4.0
 
 Included:
 
-- Deterministic handoff/tool-dependency graph and token-budgeted pruning.
+- Deterministic handoff/tool-dependency graph and lossless-by-default context handling, with opt-in lossy truncation.
 - Generic JSONL/JSON adapter.
 - Local Who&When v1 (`algorithm_generated`, `hand_crafted`) and Who&When Pro
   text-split adapters; benchmark data is never bundled.
 - `structure_first` judge and `all_at_once`, `binary_search`, and
   `step_by_step` baselines.
-- Offline `stub` judge, optional Gemini/OpenAI/Anthropic providers.
+- Offline `stub` judge, optional Gemini/OpenAI/NVIDIA/Anthropic providers.
 - Metrics and protocol-shaped run logs.
 - Deterministic 40-trace controlled fault/clean suite.
 - Resumable batch evaluation (`eval`) and Markdown/JSON reporting (`report`).

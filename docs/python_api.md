@@ -32,7 +32,7 @@ faster.
 
 - a `Trajectory`,
 - a sequence of `Trajectory` objects,
-- a JSON/JSONL path,
+- a JSON/JSONL path containing exactly one trace,
 - the bundled dataset `"controlled_mixed"`,
 - a named benchmark: `"whowhen_v1_algo"`, `"whowhen_v1_handcrafted"`, or
   `"whowhen_pro_text"`, with a local `data=` path.
@@ -52,6 +52,8 @@ def attribute(
     provider: Provider | str | None = "stub",
     model: str | None = None,
     out: str | Path | None = None,
+    max_chars: int | None = None,
+    strict_references: bool = False,
 ) -> Attribution: ...
 ```
 
@@ -71,17 +73,22 @@ print(attribution.verdict.evidence)
 
 Key behavior:
 
-- `config="structure_first"` prunes the causal spine before judging.
+- `config="structure_first"` uses the causal graph and is lossless by default.
+  Pass `max_chars=400` to explicitly opt into lossy truncation of large,
+  unreferenced tool outputs; this option is only valid for `structure_first`.
   `config="all_at_once"` sends the full context. `config="binary_search"`
   localizes a fault with half-window queries; `config="step_by_step"` asks the
   judge once per step. See [`docs/benchmarks.md`](benchmarks.md) for the
   baseline definitions.
 - `provider="stub"` is deterministic and offline. Real providers (`"gemini"`,
-  `"openai"`, `"anthropic"`) are experimental.
+  `"openai"`, `"nvidia"`, `"anthropic"`) are experimental.
 - Passing `out="path/to/runs.jsonl"` appends one protocol-shaped run log and
   exposes it as `attribution.run_log`. Without `out`, nothing is written.
 - `model=` only changes the model label recorded in the run log. For a real
   provider it defaults to the provider's default model.
+- Dangling, self, and forward references are always reported on
+  `attribution.reference_issues` and never create graph edges. Set
+  `strict_references=True` to raise `ReferenceValidationError` instead.
 
 ### The `Attribution` result
 
