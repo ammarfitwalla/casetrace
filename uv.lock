@@ -167,6 +167,9 @@ anthropic = [
 gemini = [
     { name = "google-genai" },
 ]
+nvidia = [
+    { name = "openai" },
+]
 openai = [
     { name = "openai" },
 ]
@@ -186,13 +189,14 @@ dev = [
 requires-dist = [
     { name = "anthropic", marker = "extra == 'anthropic'", specifier = ">=0.39" },
     { name = "google-genai", marker = "extra == 'gemini'", specifier = ">=1.0" },
+    { name = "openai", marker = "extra == 'nvidia'", specifier = ">=1.40" },
     { name = "openai", marker = "extra == 'openai'", specifier = ">=1.40" },
     { name = "pydantic", specifier = ">=2.8" },
     { name = "rich", specifier = ">=13.7" },
     { name = "tiktoken", marker = "extra == 'tokens'", specifier = ">=0.7" },
     { name = "typer", specifier = ">=0.12" },
 ]
-provides-extras = ["anthropic", "gemini", "openai", "tokens"]
+provides-extras = ["anthropic", "gemini", "nvidia", "openai", "tokens"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -811,7 +815,7 @@ name = "librt"
 version = "0.17.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "mypy-extensions" },
+    { name = "mypy-extensions", marker = "python_full_version < '3.15' or platform_python_implementation != 'PyPy'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/ed/82/9b31a8cd0fe33fde43132f43d2dab766976afc0d3d0763ea6082c4385b22/librt-0.17.0.tar.gz", hash = "sha256:fd18d1f708f78577556a7d76505048b9e3ad6ff61b8d9c91616a5a3f1e6c770b", size = 240190, upload-time = "2026-11-19T14:10:49.327Z" }
 wheels = [
