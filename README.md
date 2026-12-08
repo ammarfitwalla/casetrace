@@ -3,7 +3,7 @@
 [![CI](https://github.com/ammarfitwalla/casetrace/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ammarfitwalla/casetrace/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/casetrace.svg)](https://pypi.org/project/casetrace/)
 [![Python](https://img.shields.io/pypi/pyversions/casetrace.svg)](https://pypi.org/project/casetrace/)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/ammarfitwalla/casetrace/blob/main/LICENSE)
 
 **A flight recorder for multi-agent AI systems.** CaseTrace reads a multi-agent
 execution trace, builds a deterministic map of agent handoffs and tool
@@ -19,12 +19,15 @@ is lossless.
 > (`attribute`, `evaluate`, `build_report`) and the v0.2.0 controlled suite,
 > resumable evaluation, and Markdown/JSON reporting. Benchmark reproduction is
 > now possible, but **no published benchmark numbers are claimed yet** — see
-> [Scope](#scope-of-v040) and [`docs/benchmarks.md`](docs/benchmarks.md). The
-> project framing is engineering and evaluation quality, not research novelty.
+> the Scope section below and the
+> [benchmark documentation](https://github.com/ammarfitwalla/casetrace/blob/main/docs/benchmarks.md).
+> The project framing is engineering and evaluation quality, not research
+> novelty.
 
-For the plain-language overview see [`project_overview.md`](project_overview.md).
-For the frozen evaluation contract see
-[`casetrace_attribution_protocol.md`](casetrace_attribution_protocol.md).
+For the plain-language overview see the
+[project overview](https://github.com/ammarfitwalla/casetrace/blob/main/project_overview.md).
+For the frozen evaluation contract see the
+[attribution protocol](https://github.com/ammarfitwalla/casetrace/blob/main/casetrace_attribution_protocol.md).
 
 ## Install
 
@@ -109,7 +112,7 @@ casetrace eval --dataset controlled_mixed --provider stub --out results/controll
 casetrace report --input results/controlled.jsonl
 ```
 
-The `stub` rows are demo-only (see [Limitations](#limitations)). Real-provider
+The `stub` rows are demo-only (see the Limitations section below). Real-provider
 evaluation uses the same JSON prompt/parse path and resumes automatically if a
 run is interrupted:
 
@@ -146,7 +149,8 @@ The split-freezing script runs from a source clone. Installed users can call
 pass any JSON ID list as `--split`.
 
 The four supported configs are `structure_first`, `all_at_once`,
-`binary_search`, and `step_by_step`. See [`docs/benchmarks.md`](docs/benchmarks.md)
+`binary_search`, and `step_by_step`. See the
+[benchmark documentation](https://github.com/ammarfitwalla/casetrace/blob/main/docs/benchmarks.md)
 for dataset downloads, label mapping, and the full reproduction sequence.
 Do not report `--provider stub` rows as benchmark results.
 
@@ -224,10 +228,13 @@ markdown = build_report("results/controlled.jsonl", out="results/controlled.md")
 `attribute` accepts a `Trajectory`, a decoded JSON object, or a JSON/JSONL path.
 `evaluate` also accepts `"controlled_mixed"`, a path, a sequence of `Trajectory`
 objects, or a named benchmark with local `data=` and an optional `split=`
-manifest. See [`docs/python_api.md`](docs/python_api.md) for full signatures,
-result properties, error handling, and custom providers. Runnable examples live
-in [`examples/python_api.py`](examples/python_api.py) and
-[`examples/evaluate_suite.py`](examples/evaluate_suite.py).
+manifest. See the
+[Python API documentation](https://github.com/ammarfitwalla/casetrace/blob/main/docs/python_api.md)
+for full signatures, result properties, error handling, and custom providers.
+Runnable examples live in
+[python_api.py](https://github.com/ammarfitwalla/casetrace/blob/main/examples/python_api.py)
+and
+[evaluate_suite.py](https://github.com/ammarfitwalla/casetrace/blob/main/examples/evaluate_suite.py).
 
 ## How it works
 
@@ -369,7 +376,8 @@ Deferred to later releases:
   the adapters normalize those shapes, but they do not reproduce each
   framework's official evaluator. Pro error-mode F1 also uses Pro taxonomy codes
   that the generic judge prompt does not enumerate, so treat it as uncalibrated.
-  See [`docs/benchmarks.md`](docs/benchmarks.md).
+  See the
+  [benchmark documentation](https://github.com/ammarfitwalla/casetrace/blob/main/docs/benchmarks.md).
 - **Real providers are experimental.** They share one JSON-parsing path and are
   not run in CI because that would require live keys and network access.
 - **No calibrated abstention yet.** `ABSTAIN` is a valid verdict but its
@@ -399,7 +407,8 @@ uv run casetrace eval --dataset controlled_mixed --provider stub --out results/d
 uv run casetrace report --input results/demo.jsonl
 ```
 
-Benchmark datasets are external; see [`docs/benchmarks.md`](docs/benchmarks.md)
+Benchmark datasets are external; see the
+[benchmark documentation](https://github.com/ammarfitwalla/casetrace/blob/main/docs/benchmarks.md)
 for downloads, local adapters, split freezing, and the four-config sequence.
 
 CI runs lint, strict type checking, a dependency audit, tests, and an offline
@@ -409,4 +418,4 @@ no token is stored in the repository.
 
 ## License
 
-Apache-2.0. See [`LICENSE`](LICENSE).
+Apache-2.0. See [LICENSE](https://github.com/ammarfitwalla/casetrace/blob/main/LICENSE).
