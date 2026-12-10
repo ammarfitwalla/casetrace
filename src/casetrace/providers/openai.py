@@ -9,7 +9,7 @@ import importlib
 import os
 from typing import Any
 
-from .base import Completion, ProviderError, as_int
+from .base import Completion, ProviderError, RetryableProviderError, as_int
 from .retry import env_float, env_int, retry_call
 
 
@@ -78,11 +78,11 @@ class OpenAIProvider:
             )
             choices = getattr(response, "choices", None) or []
             if not choices:
-                raise ProviderError("OpenAI returned no choices")
+                raise RetryableProviderError("OpenAI returned no choices")
             message = choices[0].message
             text = str(getattr(message, "content", "") or "")
             if not text.strip():
-                raise ProviderError("OpenAI returned empty content")
+                raise RetryableProviderError("OpenAI returned empty content")
             usage = getattr(response, "usage", None)
             return Completion(
                 text=text,

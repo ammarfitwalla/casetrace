@@ -6,7 +6,7 @@ attributor then uses :func:`casetrace.providers.stub.heuristic_verdict`.
 
 from __future__ import annotations
 
-from .base import Completion, Provider, ProviderError
+from .base import Completion, Provider, ProviderError, RetryableProviderError
 
 DEFAULT_MODELS: dict[str, str] = {
     "gemini": "gemini-2.5-flash",
@@ -48,5 +48,6 @@ __all__ = [
     "DEFAULT_MODELS",
     "Provider",
     "ProviderError",
+    "RetryableProviderError",
     "create_provider",
 ]

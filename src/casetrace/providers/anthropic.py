@@ -9,7 +9,7 @@ import importlib
 import os
 from typing import Any
 
-from .base import Completion, ProviderError, as_int
+from .base import Completion, ProviderError, RetryableProviderError, as_int
 from .retry import env_float, env_int, retry_call
 
 
@@ -75,7 +75,7 @@ class AnthropicProvider:
                 if getattr(block, "text", None)
             )
             if not text.strip():
-                raise ProviderError("Anthropic returned empty content")
+                raise RetryableProviderError("Anthropic returned empty content")
             usage = getattr(response, "usage", None)
             return Completion(
                 text=text,

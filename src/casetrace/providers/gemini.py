@@ -9,7 +9,7 @@ import importlib
 import os
 from typing import Any
 
-from .base import Completion, ProviderError, as_int
+from .base import Completion, ProviderError, RetryableProviderError, as_int
 from .retry import env_float, env_int, retry_call
 
 
@@ -89,7 +89,7 @@ class GeminiProvider:
             )
             text = str(getattr(response, "text", "") or "")
             if not text.strip():
-                raise ProviderError("Gemini returned empty content")
+                raise RetryableProviderError("Gemini returned empty content")
             usage = getattr(response, "usage_metadata", None)
             return Completion(
                 text=text,

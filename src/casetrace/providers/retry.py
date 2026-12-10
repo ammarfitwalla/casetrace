@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import TypeVar
 
-from .base import ProviderError
+from .base import ProviderError, RetryableProviderError
 
 _LOGGER = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -110,6 +110,8 @@ def _retry_after_seconds(exc: BaseException) -> float | None:
 def is_retryable(exc: BaseException) -> bool:
     """Return whether an SDK exception is safe to retry."""
 
+    if isinstance(exc, RetryableProviderError):
+        return True
     if isinstance(exc, ProviderError):
         return False
     if isinstance(exc, (TimeoutError, ConnectionError)):
@@ -185,7 +187,9 @@ def retry_call(
             return fn()
         except Exception as exc:  # noqa: BLE001 - SDK exception types vary
             last_error = exc
-            if isinstance(exc, ProviderError):
+            if isinstance(exc, ProviderError) and not isinstance(
+                exc, RetryableProviderError
+            ):
                 raise
             retryable = is_retryable(exc)
             if not retryable or attempt == resolved.attempts:

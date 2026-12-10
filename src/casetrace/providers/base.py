@@ -10,6 +10,10 @@ class ProviderError(RuntimeError):
     """Raised when a real model provider is unavailable or misconfigured."""
 
 
+class RetryableProviderError(ProviderError):
+    """A provider response that is safe to retry, such as an empty completion."""
+
+
 @dataclass(frozen=True)
 class Completion:
     """A single model completion plus optional token accounting."""
@@ -46,4 +50,10 @@ def as_int(value: object) -> int | None:
     return None
 
 
-__all__ = ["Completion", "Provider", "ProviderError", "as_int"]
+__all__ = [
+    "Completion",
+    "Provider",
+    "ProviderError",
+    "RetryableProviderError",
+    "as_int",
+]

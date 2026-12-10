@@ -177,9 +177,37 @@ def test_provider_reports_missing_sdk(monkeypatch: pytest.MonkeyPatch) -> None:
         )
 
 
-def test_provider_rejects_empty_choices(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_provider_retries_empty_choices(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     module = FakeOpenAIModule(
-        [SimpleNamespace(choices=[], usage=SimpleNamespace())]
+        [
+            SimpleNamespace(choices=[], usage=SimpleNamespace()),
+            _openai_response(),
+        ]
+    )
+    monkeypatch.setitem(sys.modules, "openai", module)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    _set_retry_env(monkeypatch)
+
+    completion = OpenAIProvider(model="gpt-4o-mini").complete(
+        system="system",
+        user="user",
+    )
+
+    assert completion.input_tokens == 12
+    assert len(module.completions.calls) == 2
+
+
+def test_provider_rejects_empty_choices_after_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = FakeOpenAIModule(
+        [
+            SimpleNamespace(choices=[], usage=SimpleNamespace()),
+            SimpleNamespace(choices=[], usage=SimpleNamespace()),
+            SimpleNamespace(choices=[], usage=SimpleNamespace()),
+        ]
     )
     monkeypatch.setitem(sys.modules, "openai", module)
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
@@ -190,6 +218,7 @@ def test_provider_rejects_empty_choices(monkeypatch: pytest.MonkeyPatch) -> None
             system="system",
             user="user",
         )
+    assert len(module.completions.calls) == 3
 
 
 def test_nvidia_provider_uses_openai_compatible_client(

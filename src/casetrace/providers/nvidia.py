@@ -10,7 +10,7 @@ import importlib
 import os
 from typing import Any
 
-from .base import Completion, ProviderError, as_int
+from .base import Completion, ProviderError, RetryableProviderError, as_int
 from .retry import env_float, env_int, retry_call
 
 _DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
@@ -84,11 +84,11 @@ class NvidiaProvider:
             )
             choices = getattr(response, "choices", None) or []
             if not choices:
-                raise ProviderError("NVIDIA NIM returned no choices")
+                raise RetryableProviderError("NVIDIA NIM returned no choices")
             message = choices[0].message
             text = str(getattr(message, "content", "") or "")
             if not text.strip():
-                raise ProviderError("NVIDIA NIM returned empty content")
+                raise RetryableProviderError("NVIDIA NIM returned empty content")
             usage = getattr(response, "usage", None)
             return Completion(
                 text=text,
