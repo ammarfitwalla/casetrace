@@ -98,6 +98,7 @@ def _manifest(
             "require_pairs": not args.allow_unpaired,
         },
         "datasets": sorted({log.dataset for log in run_logs}),
+        "dataset_revision": args.dataset_revision,
         "models": sorted({log.model for log in run_logs}),
         "pairs": sum(item.pairs for item in stats),
         "prompt_sha256": {
@@ -160,6 +161,14 @@ def _build_parser() -> argparse.ArgumentParser:
         "--manifest",
         type=Path,
         help="Optional path for the reproducibility manifest.",
+    )
+    parser.add_argument(
+        "--dataset-revision",
+        default=None,
+        help=(
+            "Optional Hugging Face commit SHA or other dataset revision label "
+            "to record in the manifest."
+        ),
     )
     parser.add_argument(
         "--allow-unpaired",

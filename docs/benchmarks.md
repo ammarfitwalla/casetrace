@@ -240,14 +240,16 @@ uv run python scripts/benchmark_stats.py results/p0/*.jsonl \
   --bootstrap 10000 \
   --out-json results/p0/stats.json \
   --out-md results/p0/stats.md \
-  --manifest results/p0/manifest.json
+  --manifest results/p0/manifest.json \
+  --dataset-revision <hf-commit-sha>
 ```
 
 The script fails if a trace has only one side of a pair unless
 `--allow-unpaired` is explicit. It reports per-trace means, 95% percentile
 bootstrap intervals, token/latency/call totals, parse failures, and cost basis.
 The manifest records input checksums, the Git commit, the dataset revision label
-when present, bootstrap settings, and SHA-256 hashes of every system prompt. Keep
+passed with `--dataset-revision`, bootstrap settings, and SHA-256 hashes of every
+system prompt. Keep
 the frozen prompt hashes with the results; do not tune prompts on the evaluation
 split after seeing the full-run numbers.
 
