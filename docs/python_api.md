@@ -134,6 +134,8 @@ def evaluate(
     resume: bool = True,
     overwrite: bool = False,
     progress: ProgressCallback | None = None,
+    max_chars: int | None = None,
+    strict_references: bool = False,
 ) -> Evaluation: ...
 ```
 
@@ -211,6 +213,10 @@ Key behavior:
   ordered ID manifest (see `load_split_ids` / `scripts/freeze_splits.py`).
 - `limit=N` selects only the first `N` trajectories after split filtering. It
   must be positive.
+- `max_chars=N` opts into lossy truncation and is only accepted with
+  `structure_first`. Omit it for lossless runs.
+- `strict_references=True` validates every selected trace before any judge call
+  and raises `ReferenceValidationError` on dangling, self, or forward references.
 - `progress` is called as
   `(position, total, trajectory, result_or_none)`. `result` is `None` for a
   skipped run.
@@ -233,8 +239,15 @@ Key behavior:
 | `.markdown()` | The same Markdown report as `casetrace report`. |
 | `.to_dict()` / `.to_json()` | JSON-ready summaries and counters. |
 
-`GroupSummary` includes accuracy, false-alarm, abstention, latency, token, and
-cost fields. See `casetrace.report.GroupSummary`.
+`GroupSummary` includes accuracy, false-alarm, abstention, latency, token, parse
+failure, and cost fields, including a `cost_basis`. `cost_basis=unknown` means
+no list price is configured; the summary does not pretend the run was free. See
+`casetrace.report.GroupSummary`.
+
+Run logs also include `trace_id`, `systems_cost.parse_failures`, and
+`systems_cost.cost_basis`. The P0 source checkout adds
+`scripts/benchmark_stats.py` for paired bootstrap intervals and a reproducibility
+manifest with prompt hashes.
 
 ## `build_report`
 
@@ -343,7 +356,11 @@ result = attribute("examples/sample_clean_trace.jsonl", provider=StaticProvider(
 ```
 
 `Completion` carries `text` plus optional `input_tokens` and `output_tokens`.
-The judge extracts the first JSON object from `text` and validates it.
+The judge extracts the first JSON object from `text` and validates it. Built-in
+providers retry rate limits and transient failures with bounded backoff, and
+CaseTrace makes up to `CASETRACE_PARSE_RETRIES` corrective requests when a
+response is not valid JSON. If retries are exhausted, the default fallback is
+`ABSTAIN`; the failure is counted in `parse_failures`.
 
 ## Errors
 
@@ -351,7 +368,7 @@ The judge extracts the first JSON object from `text` and validates it.
 | --- | --- |
 | `AdapterError` (a `ValueError`) | A trace or dataset file cannot be read or validated. |
 | `ProviderError` (a `RuntimeError`) | A provider is unknown, a key is missing, or an optional SDK is not installed. |
-| `AttributionError` (a `RuntimeError`) | A real judge response cannot be parsed into a `Verdict`. |
+| `AttributionError` (a `RuntimeError`) | A judge response still cannot be parsed after corrective retries when fallback is disabled. |
 | `ValueError` | A config name is unsupported, the dataset is empty, `limit` is not positive, or a report has no logs. |
 | `TypeError` | A source is not a supported Python type, or a dataset sequence contains a non-`Trajectory`. |
 

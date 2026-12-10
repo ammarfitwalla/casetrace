@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import importlib
 import os
-import time
 from typing import Any
 
 from .base import Completion, ProviderError, as_int
+from .retry import env_float, env_int, retry_call
 
 _DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
 
@@ -48,7 +48,10 @@ class NvidiaProvider:
                 'install NVIDIA support with: pip install "casetrace[nvidia]" '
                 "(or the openai SDK)"
             ) from exc
-        timeout = float(os.environ.get("NVIDIA_TIMEOUT", "600"))
+
+        timeout = env_float(
+            "NVIDIA_TIMEOUT", env_float("CASETRACE_HTTP_TIMEOUT", 600.0)
+        )
         self._client = module.OpenAI(
             base_url=self._base_url,
             api_key=api_key,
@@ -58,40 +61,42 @@ class NvidiaProvider:
 
     def complete(self, *, system: str, user: str) -> Completion:
         client = self._get_client()
-        max_tokens = self._max_tokens or int(
-            os.environ.get("NVIDIA_MAX_TOKENS", "8192")
+        max_tokens = max(
+            1,
+            self._max_tokens
+            or env_int(
+                "NVIDIA_MAX_TOKENS",
+                env_int("CASETRACE_MAX_OUTPUT_TOKENS", 8192),
+            ),
         )
-        last_error: Exception | None = None
-        for attempt in range(3):
-            try:
-                response = client.chat.completions.create(
-                    model=self.model,
-                    messages=[
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": user},
-                    ],
-                    temperature=0.1,
-                    max_tokens=max_tokens,
-                    top_p=0.95,
-                    stream=False,
-                )
-                if not response.choices:
-                    raise ProviderError("NVIDIA NIM returned no choices")
-                message = response.choices[0].message
-                text = str(getattr(message, "content", "") or "")
-                usage = getattr(response, "usage", None)
-                return Completion(
-                    text=text,
-                    input_tokens=as_int(getattr(usage, "prompt_tokens", None)),
-                    output_tokens=as_int(getattr(usage, "completion_tokens", None)),
-                )
-            except ProviderError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - provider SDK errors vary
-                last_error = exc
-                if attempt < 2:
-                    time.sleep(1.5 * (attempt + 1))
-        raise ProviderError(f"NVIDIA NIM request failed after retries: {last_error}")
+
+        def call() -> Completion:
+            response = client.chat.completions.create(
+                model=self.model,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+                temperature=0.1,
+                max_tokens=max_tokens,
+                top_p=0.95,
+                stream=False,
+            )
+            choices = getattr(response, "choices", None) or []
+            if not choices:
+                raise ProviderError("NVIDIA NIM returned no choices")
+            message = choices[0].message
+            text = str(getattr(message, "content", "") or "")
+            if not text.strip():
+                raise ProviderError("NVIDIA NIM returned empty content")
+            usage = getattr(response, "usage", None)
+            return Completion(
+                text=text,
+                input_tokens=as_int(getattr(usage, "prompt_tokens", None)),
+                output_tokens=as_int(getattr(usage, "completion_tokens", None)),
+            )
+
+        return retry_call("nvidia NIM chat completion", call)
 
 
 __all__ = ["NvidiaProvider"]

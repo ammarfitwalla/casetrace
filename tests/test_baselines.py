@@ -94,18 +94,21 @@ def test_binary_search_stops_after_clean_verdict() -> None:
     assert len(provider.calls) == 1
 
 
-def test_binary_search_keeps_initial_step_when_half_query_is_bad() -> None:
+def test_binary_search_retries_bad_half_query_and_keeps_initial_step() -> None:
     provider = ScriptedProvider(
         [
             _verdict("FAULT", agent="planner", step=3, error_mode="bad_plan"),
             "not json",
+            "still not json",
+            "not json either",
         ]
     )
 
     result = BinarySearchJudge(provider).attribute(_trajectory())
 
     assert result.verdict.step == 3
-    assert result.llm_calls == 2
+    assert result.llm_calls == 4
+    assert result.parse_failures == 3
 
 
 def test_step_by_step_returns_first_fault_and_uses_prefixes() -> None:

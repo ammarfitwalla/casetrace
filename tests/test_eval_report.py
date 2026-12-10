@@ -5,8 +5,14 @@ from typing import cast
 from typer.testing import CliRunner
 
 from casetrace.cli import app
-from casetrace.report import load_run_logs, summarize
-from casetrace.schemas import ConfigName, RunLog, Verdict, VerdictType
+from casetrace.report import build_report_markdown, load_run_logs, summarize
+from casetrace.schemas import (
+    ConfigName,
+    RunLog,
+    SystemsCost,
+    Verdict,
+    VerdictType,
+)
 
 runner = CliRunner()
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -323,3 +329,34 @@ def test_report_keeps_same_run_id_across_datasets(tmp_path: Path) -> None:
         "whowhen_v1_algo",
         "whowhen_v1_handcrafted",
     }
+
+
+def test_report_marks_unknown_cost_and_counts_parse_failures() -> None:
+    run_log = RunLog(
+        run_id="cost:all_at_once",
+        trace_id="cost",
+        dataset="demo",
+        config=ConfigName.ALL_AT_ONCE,
+        model="unpriced-model",
+        prediction=Verdict(
+            verdict=VerdictType.FAULT,
+            agent="planner",
+            step=0,
+            error_mode="bad_plan_routing",
+        ),
+        systems_cost=SystemsCost(
+            llm_calls=1,
+            cost_usd=0.0,
+            cost_basis="unknown",
+            parse_failures=2,
+        ),
+    )
+
+    summary = summarize([run_log])[0]
+    markdown = build_report_markdown([run_log])
+
+    assert summary.cost_basis == "unknown"
+    assert summary.parse_failures == 2
+    assert "parse fail" in markdown
+    assert "n/a" in markdown
+    assert "Cost basis" in markdown

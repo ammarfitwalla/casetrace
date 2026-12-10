@@ -54,7 +54,9 @@ class GroupSummary(BaseModel):
     p50_latency_ms: float = 0.0
     p95_latency_ms: float = 0.0
     total_llm_calls: int = 0
+    parse_failures: int = 0
     total_cost_usd: float = 0.0
+    cost_basis: str = "unknown"
 
 
 def load_run_logs(inputs: str | Path | Sequence[str | Path]) -> list[RunLog]:
@@ -217,6 +219,7 @@ def build_report_markdown(run_logs: Iterable[RunLog]) -> str:
                 "p50 ms",
                 "p95 ms",
                 "llm calls",
+                "parse fail",
                 "cost USD",
             ],
             [
@@ -231,12 +234,25 @@ def build_report_markdown(run_logs: Iterable[RunLog]) -> str:
                     f"{summary.p50_latency_ms:.0f}",
                     f"{summary.p95_latency_ms:.0f}",
                     str(summary.total_llm_calls),
-                    f"${summary.total_cost_usd:.4f}",
+                    str(summary.parse_failures),
+                    _cost_cell(summary),
                 ]
                 for summary in overall
             ],
         )
     )
+
+    if any(
+        summary.cost_basis in {"unknown", "mixed"} for summary in overall
+    ):
+        lines.extend(
+            [
+                "",
+                "> **Cost basis:** `n/a` means the model has no configured price; "
+                "the token counts are still exact. Set `CASETRACE_PRICING_FILE` "
+                "to supply contract prices.",
+            ]
+        )
 
     reduction_rows = _token_reduction_rows(overall)
     if reduction_rows:
@@ -324,6 +340,10 @@ def _summarize_group(
         if log.metrics.joint_all_match is not None
     ]
     first = logs[0]
+    cost_bases = sorted({log.systems_cost.cost_basis for log in logs})
+    cost_basis = (
+        cost_bases[0] if len(cost_bases) == 1 else "mixed" if cost_bases else "unknown"
+    )
 
     return GroupSummary(
         dataset=dataset,
@@ -366,7 +386,9 @@ def _summarize_group(
         p50_latency_ms=_percentile(latencies, 0.50),
         p95_latency_ms=_percentile(latencies, 0.95),
         total_llm_calls=sum(log.systems_cost.llm_calls for log in logs),
+        parse_failures=sum(log.systems_cost.parse_failures for log in logs),
         total_cost_usd=sum(log.systems_cost.cost_usd for log in logs),
+        cost_basis=cost_basis,
     )
 
 
@@ -447,6 +469,16 @@ def _token_reduction_rows(
             ]
         )
     return rows
+
+
+def _cost_cell(summary: GroupSummary) -> str:
+    if summary.cost_basis == "unknown":
+        return "n/a"
+    if summary.cost_basis == "mixed":
+        return f"${summary.total_cost_usd:.4f}*"
+    if summary.cost_basis == "not_applicable":
+        return "—"
+    return f"${summary.total_cost_usd:.4f}"
 
 
 def _pct(value: float | None) -> str:

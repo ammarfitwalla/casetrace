@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from .graph import DependencyGraph, build_graph, prune_trajectory, render_context
 from .providers.base import Provider
+from .providers.retry import env_int
 from .providers.stub import heuristic_verdict
 from .schemas import Trajectory, Verdict, VerdictType
 
@@ -64,7 +65,23 @@ Respond with a single JSON object and no prose:
 """
 
 _FENCED_JSON = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL)
-_JSON_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
+
+PARSE_RETRY_HINT = (
+    "\n\nYour previous response could not be parsed as JSON. "
+    "Return exactly one JSON object and no prose."
+)
+
+
+@dataclass(frozen=True)
+class JudgeCall:
+    """One judge interaction, including corrective parse retries."""
+
+    verdict: Verdict
+    latency_ms: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    llm_calls: int = 0
+    parse_failures: int = 0
 
 
 @dataclass(frozen=True)
@@ -80,6 +97,7 @@ class AttributionResult:
     latency_ms: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    parse_failures: int = 0
     max_chars: int | None = None
     truncated_steps: tuple[int, ...] = ()
     pruning_warnings: tuple[str, ...] = ()
@@ -99,14 +117,50 @@ class AttributionResult:
         return 100.0 * self.saved_tokens / self.original_tokens
 
 
-def extract_json(text: str) -> str:
-    """Pull the first JSON object out of a possibly fenced model response."""
+def _decode_object(text: str) -> str | None:
+    """Return the first complete JSON object in ``text``, if one exists."""
 
-    fenced = _FENCED_JSON.search(text)
-    if fenced:
-        text = fenced.group(1)
-    match = _JSON_OBJECT.search(text)
-    return match.group(0) if match else text.strip()
+    try:
+        payload = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        payload = None
+    if isinstance(payload, dict):
+        return text
+
+    decoder = json.JSONDecoder()
+    for index, character in enumerate(text):
+        if character != "{":
+            continue
+        try:
+            payload, end = decoder.raw_decode(text[index:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(payload, dict):
+            return text[index : index + end]
+    return None
+
+
+def extract_json(text: str) -> str:
+    """Pull the first complete JSON object out of a model response.
+
+    Models wrap JSON in prose, markdown fences, or both. This function tries the
+    whole response, each fenced block, and then a balanced-object scan so nested
+    objects and braces inside strings are preserved.
+    """
+
+    stripped = text.strip()
+    if not stripped:
+        return stripped
+
+    for fenced in _FENCED_JSON.finditer(text):
+        candidate = _decode_object(fenced.group(1).strip())
+        if candidate is not None:
+            return candidate
+
+    candidate = _decode_object(stripped)
+    if candidate is not None:
+        return candidate
+    return stripped
 
 
 def parse_verdict(text: str, *, fallback: bool = False) -> Verdict:
@@ -130,6 +184,79 @@ def parse_verdict(text: str, *, fallback: bool = False) -> Verdict:
         raise AttributionError(f"could not parse judge output: {exc}") from exc
 
 
+def parse_retry_count() -> int:
+    """Return the configured number of corrective JSON parse retries."""
+
+    return max(0, env_int("CASETRACE_PARSE_RETRIES", 2))
+
+
+def run_judge(
+    provider: Provider,
+    *,
+    system: str,
+    user: str,
+    fallback: bool = True,
+) -> JudgeCall:
+    """Call a judge with corrective retries for unparseable responses.
+
+    Every attempt is counted. The returned latency and token totals include all
+    attempts, which keeps cost accounting honest when a model emits prose before
+    valid JSON.
+    """
+
+    retries = parse_retry_count()
+    latency_ms = 0
+    input_tokens = 0
+    output_tokens = 0
+    llm_calls = 0
+    parse_failures = 0
+    current_user = user
+
+    for attempt in range(1, retries + 2):
+        started = time.perf_counter()
+        completion = provider.complete(system=system, user=current_user)
+        latency_ms += int((time.perf_counter() - started) * 1000)
+        input_tokens += completion.input_tokens or 0
+        output_tokens += completion.output_tokens or 0
+        llm_calls += 1
+
+        try:
+            verdict = parse_verdict(completion.text, fallback=False)
+        except AttributionError as exc:
+            parse_failures += 1
+            if attempt <= retries:
+                current_user = user + PARSE_RETRY_HINT
+                continue
+            if fallback:
+                return JudgeCall(
+                    verdict=Verdict(
+                        verdict=VerdictType.ABSTAIN,
+                        evidence=(
+                            "could not parse judge output after "
+                            f"{attempt} attempt(s): {exc}"
+                        ),
+                        confidence=0.0,
+                    ),
+                    latency_ms=latency_ms,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    llm_calls=llm_calls,
+                    parse_failures=parse_failures,
+                )
+            raise
+
+        return JudgeCall(
+            verdict=verdict,
+            latency_ms=latency_ms,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            llm_calls=llm_calls,
+            parse_failures=parse_failures,
+        )
+
+    raise AssertionError("judge retry loop did not return")
+
+
 def run_provider(
     provider: Provider,
     *,
@@ -137,13 +264,13 @@ def run_provider(
     user: str,
     fallback: bool = True,
 ) -> tuple[Verdict, int, int, int]:
-    """Call a provider once and return ``(verdict, latency_ms, in, out)``."""
+    """Backward-compatible wrapper around :func:`run_judge`.
 
-    started = time.perf_counter()
-    completion = provider.complete(system=system, user=user)
-    latency_ms = int((time.perf_counter() - started) * 1000)
-    verdict = parse_verdict(completion.text, fallback=fallback)
-    return verdict, latency_ms, completion.input_tokens or 0, completion.output_tokens or 0
+    Returns ``(verdict, latency_ms, input_tokens, output_tokens)``.
+    """
+
+    call = run_judge(provider, system=system, user=user, fallback=fallback)
+    return call.verdict, call.latency_ms, call.input_tokens, call.output_tokens
 
 
 class StructureFirstAttributor:
@@ -180,21 +307,22 @@ class StructureFirstAttributor:
             if pruned.truncated_steps
             else STRUCTURE_SYSTEM_PROMPT
         )
-        verdict, latency_ms, input_tokens, output_tokens = run_provider(
+        call = run_judge(
             self.provider,
             system=system,
             user=context,
         )
         return AttributionResult(
-            verdict=verdict,
+            verdict=call.verdict,
             graph=graph,
             context=context,
             original_tokens=pruned.original_tokens,
             pruned_tokens=pruned.pruned_tokens,
-            llm_calls=1,
-            latency_ms=latency_ms,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
+            llm_calls=call.llm_calls,
+            latency_ms=call.latency_ms,
+            input_tokens=call.input_tokens,
+            output_tokens=call.output_tokens,
+            parse_failures=call.parse_failures,
             max_chars=self.max_chars,
             truncated_steps=pruned.truncated_steps,
             pruning_warnings=pruned.warnings,
@@ -203,12 +331,16 @@ class StructureFirstAttributor:
 
 __all__ = [
     "ALL_AT_ONCE_SYSTEM_PROMPT",
+    "PARSE_RETRY_HINT",
     "STRUCTURE_SYSTEM_PROMPT",
     "STRUCTURE_SYSTEM_PROMPT_TRUNCATED",
     "AttributionError",
     "AttributionResult",
+    "JudgeCall",
     "StructureFirstAttributor",
     "extract_json",
+    "parse_retry_count",
     "parse_verdict",
+    "run_judge",
     "run_provider",
 ]

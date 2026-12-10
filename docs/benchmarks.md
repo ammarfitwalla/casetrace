@@ -1,8 +1,13 @@
-# Benchmark reproduction (v0.4.0)
+# Benchmark reproduction
 
-CaseTrace v0.4.0 includes the local adapters and baseline configs needed to run
+CaseTrace includes the local adapters and baseline configs needed to run
 Who&When v1 and Who&When Pro comparisons. It does **not** ship benchmark data
 and does **not** claim published benchmark numbers.
+
+> **Status:** The comparison below is a 10-trace illustrative sample. The P0
+> full Who&When v1 runbook is included, but full-split numbers are not claimed
+> until the free NVIDIA NIM run is executed and reviewed. Do not present the
+> sample as a paper reproduction.
 
 Use real providers for actual results. The offline `stub` judge is deterministic
 and useful for pipeline smoke tests only; reports label `model=stub` rows as
@@ -156,14 +161,60 @@ casetrace eval --dataset whowhen_pro_text \
   --out results/pro_structure_first.jsonl
 ```
 
-For Who&When v1:
+For the P0 Who&When v1 benchmark, use one free NVIDIA NIM judge for both
+configs, run the complete splits without `--limit`, and keep lossless pruning
+(the default). Record one output file per split/config so a run is easy to
+resume and audit:
 
 ```bash
+export NVIDIA_API_KEY=...  # free NIM key; see provider setup below
+JUDGE=nvidia/nemotron-3.5-super-vl-120b-a12b
+
 casetrace eval --dataset whowhen_v1_algo \
   --traces "data/whowhen-v1/Who&When/Algorithm-Generated" \
-  --config structure_first --provider gemini --model gemini-2.5-flash \
-  --out results/v1_algo_structure_first.jsonl
+  --config all_at_once --provider nvidia --model "$JUDGE" \
+  --out results/p0/algo_all_at_once.jsonl
+
+casetrace eval --dataset whowhen_v1_algo \
+  --traces "data/whowhen-v1/Who&When/Algorithm-Generated" \
+  --config structure_first --provider nvidia --model "$JUDGE" \
+  --out results/p0/algo_structure_first.jsonl
+
+casetrace eval --dataset whowhen_v1_handcrafted \
+  --traces "data/whowhen-v1/Who&When/Hand-Crafted" \
+  --config all_at_once --provider nvidia --model "$JUDGE" \
+  --out results/p0/hand_all_at_once.jsonl
+
+casetrace eval --dataset whowhen_v1_handcrafted \
+  --traces "data/whowhen-v1/Who&When/Hand-Crafted" \
+  --config structure_first --provider nvidia --model "$JUDGE" \
+  --out results/p0/hand_structure_first.jsonl
+
+casetrace eval --dataset controlled_mixed \
+  --config all_at_once --provider nvidia --model "$JUDGE" \
+  --out results/p0/controlled_all_at_once.jsonl
+
+casetrace eval --dataset controlled_mixed \
+  --config structure_first --provider nvidia --model "$JUDGE" \
+  --out results/p0/controlled_structure_first.jsonl
 ```
+
+Smoke-test the provider path with `--limit 3` first, then remove the limit for
+the full run. Runs are resumable: rerunning the same command skips rows already
+present in the output JSONL. Do not add `--max-chars` for the P0 comparison;
+lossless pruning is the benchmark policy. A non-zero `parse_failures` count means
+the judge required corrective JSON retries or abstained after exhausting them.
+
+Provider reliability is configurable without code changes:
+
+- `CASETRACE_MAX_RETRIES` (default `4`) controls total provider attempts.
+- `CASETRACE_RETRY_BASE_DELAY`, `CASETRACE_RETRY_MAX_DELAY`, and
+  `CASETRACE_RETRY_JITTER` control exponential backoff.
+- `CASETRACE_PARSE_RETRIES` (default `2`) controls corrective retries when a
+  judge response is not valid JSON.
+- `NVIDIA_TIMEOUT` or `CASETRACE_HTTP_TIMEOUT` controls the request timeout.
+- `CASETRACE_PRICING_FILE` supplies contract prices when the built-in
+  date-stamped list-price table does not cover a model.
 
 ## Report
 
@@ -173,7 +224,32 @@ casetrace report --input results --out results/report.md
 
 The report groups by dataset/config/model and also includes token-bucket rows.
 Real-provider runs are labeled experimental; `model=stub` runs are labeled
-demo-only.
+demo-only. Cost cells show `n/a` when a model has no configured price, so an
+unknown basis is never displayed as a measured `$0.00`. Parse failures are
+reported per group.
+
+## Paired statistics and confidence intervals
+
+`casetrace report` is descriptive. For the P0 comparison, compute paired
+bootstrap intervals with the same trace IDs on both sides:
+
+```bash
+uv run python scripts/benchmark_stats.py results/p0/*.jsonl \
+  --baseline all_at_once \
+  --treatment structure_first \
+  --bootstrap 10000 \
+  --out-json results/p0/stats.json \
+  --out-md results/p0/stats.md \
+  --manifest results/p0/manifest.json
+```
+
+The script fails if a trace has only one side of a pair unless
+`--allow-unpaired` is explicit. It reports per-trace means, 95% percentile
+bootstrap intervals, token/latency/call totals, parse failures, and cost basis.
+The manifest records input checksums, the Git commit, the dataset revision label
+when present, bootstrap settings, and SHA-256 hashes of every system prompt. Keep
+the frozen prompt hashes with the results; do not tune prompts on the evaluation
+split after seeing the full-run numbers.
 
 ## Sample comparison with the Who&When paper
 
@@ -248,9 +324,19 @@ print(evaluation.summary)
 
 ## Limitations
 
-- No official or full-split benchmark numbers are published in v0.4.0. The
-  sample comparison above is a 10-trace local run and is not a reproduction of
-  the Who&When paper.
+- No full-split benchmark numbers are claimed in this branch yet. The sample
+  comparison above is a 10-trace local run and is not a reproduction of the
+  Who&When paper. The P0 runbook produces a free-judge replication only; paper
+  numbers remain external reference points.
+- The P0 benchmark has $0 paid API spend. It uses a free NVIDIA NIM endpoint, so
+  availability, rate limits, and model retirement are outside CaseTrace's
+  control. Record `cost_basis=free_tier` rather than presenting the run as a
+  paid-provider cost comparison.
+- The P0 primary comparison is `all_at_once` vs `structure_first`.
+  `binary_search` is deferred out of P0 even though its parser and accounting
+  are hardened.
+- Who&When v1 declares no dataset license. Publish aggregate statistics only;
+  keep raw Who&When rows and trace-derived evidence local.
 - Who&When Pro image/video splits are not the default target; the adapter is
   text/JSON oriented and selects `text.jsonl` when given a dataset directory.
 - The adapters normalize fields for CaseTrace evaluation; they do not reproduce
@@ -258,9 +344,19 @@ print(evaluation.summary)
 - Who&When Pro error-mode ground truth uses the Pro taxonomy codes (for example
   `A.4` or `R.2`). The generic judge prompt does not enumerate that taxonomy, so
   treat Pro error-mode F1 as uncalibrated.
-- Real provider runs require network access, API keys, and may incur cost. The
-  NVIDIA NIM provider reads `NVIDIA_API_KEY` and uses the optional `openai` SDK
-  (`pip install "casetrace[nvidia]"`).
-- `binary_search` and `step_by_step` can make many judge calls; record cost
-  from the run logs before scaling up.
-- `ABSTAIN` is not calibrated in this release.
+- Real provider runs require network access and API keys. The NVIDIA NIM
+  provider reads `NVIDIA_API_KEY` and uses the optional `openai` SDK
+  (`pip install "casetrace[nvidia]"`). Bounded retries, `Retry-After` handling,
+  timeouts, and secret redaction are implemented, but real providers are not
+  exercised in CI.
+- `parse_failures` counts corrective JSON retries, not just terminal abstains.
+  Show it alongside accuracy so a model that needs many retries is not hidden by
+  the final verdict.
+- Models without a built-in price entry use `cost_basis=unknown` and display as
+  `n/a`; they are never silently reported as free. Use
+  `CASETRACE_PRICING_FILE` to add contract prices.
+- `binary_search` and `step_by_step` can make many judge calls; record tokens,
+  latency, parse failures, and cost from the run logs before scaling up.
+- `ABSTAIN` is not calibrated in this release. Both Who&When v1 splits are
+  entirely faulty, so the naturalistic false-alarm rate is not available from
+  v1; use `controlled_mixed` for the clean-control false-alarm check.

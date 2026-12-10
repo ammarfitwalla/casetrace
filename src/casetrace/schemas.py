@@ -231,6 +231,8 @@ class SystemsCost(BaseModel):
     judge_input_tokens: int = 0
     judge_output_tokens: int = 0
     cost_usd: float = 0.0
+    cost_basis: str = "unknown"
+    parse_failures: int = 0
     latency_ms: int = 0
 
 
@@ -240,6 +242,7 @@ class RunLog(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     run_id: str
+    trace_id: str = ""
     dataset: str = "generic_jsonl"
     config: ConfigName
     model: str

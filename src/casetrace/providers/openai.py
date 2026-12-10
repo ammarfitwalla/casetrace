@@ -10,6 +10,7 @@ import os
 from typing import Any
 
 from .base import Completion, ProviderError, as_int
+from .retry import env_float, env_int, retry_call
 
 
 class OpenAIProvider:
@@ -17,14 +18,24 @@ class OpenAIProvider:
 
     name = "openai"
 
-    def __init__(self, *, model: str) -> None:
+    def __init__(
+        self,
+        *,
+        model: str,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        max_tokens: int | None = None,
+    ) -> None:
         self.model = model
+        self._api_key = api_key
+        self._base_url = base_url
+        self._max_tokens = max_tokens
         self._client: Any = None
 
     def _get_client(self) -> Any:
         if self._client is not None:
             return self._client
-        api_key = os.environ.get("OPENAI_API_KEY")
+        api_key = self._api_key or os.environ.get("OPENAI_API_KEY")
         if not api_key:
             raise ProviderError("set OPENAI_API_KEY to use the openai provider")
         try:
@@ -33,28 +44,53 @@ class OpenAIProvider:
             raise ProviderError(
                 'install openai support with: pip install "casetrace[openai]"'
             ) from exc
-        self._client = module.OpenAI(api_key=api_key)
+
+        timeout = env_float(
+            "OPENAI_TIMEOUT", env_float("CASETRACE_HTTP_TIMEOUT", 600.0)
+        )
+        kwargs: dict[str, Any] = {"api_key": api_key, "timeout": timeout}
+        if self._base_url:
+            kwargs["base_url"] = self._base_url
+        self._client = module.OpenAI(**kwargs)
         return self._client
 
     def complete(self, *, system: str, user: str) -> Completion:
         client = self._get_client()
-        response = client.chat.completions.create(
-            model=self.model,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            response_format={"type": "json_object"},
-            temperature=0,
+        max_tokens = max(
+            1,
+            self._max_tokens
+            or env_int(
+                "OPENAI_MAX_TOKENS",
+                env_int("CASETRACE_MAX_OUTPUT_TOKENS", 4096),
+            ),
         )
-        message = response.choices[0].message
-        text = str(getattr(message, "content", "") or "")
-        usage = getattr(response, "usage", None)
-        return Completion(
-            text=text,
-            input_tokens=as_int(getattr(usage, "prompt_tokens", None)),
-            output_tokens=as_int(getattr(usage, "completion_tokens", None)),
-        )
+
+        def call() -> Completion:
+            response = client.chat.completions.create(
+                model=self.model,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+                response_format={"type": "json_object"},
+                temperature=0,
+                max_tokens=max_tokens,
+            )
+            choices = getattr(response, "choices", None) or []
+            if not choices:
+                raise ProviderError("OpenAI returned no choices")
+            message = choices[0].message
+            text = str(getattr(message, "content", "") or "")
+            if not text.strip():
+                raise ProviderError("OpenAI returned empty content")
+            usage = getattr(response, "usage", None)
+            return Completion(
+                text=text,
+                input_tokens=as_int(getattr(usage, "prompt_tokens", None)),
+                output_tokens=as_int(getattr(usage, "completion_tokens", None)),
+            )
+
+        return retry_call("openai chat completion", call)
 
 
 __all__ = ["OpenAIProvider"]

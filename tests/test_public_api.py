@@ -84,6 +84,9 @@ def test_attribute_from_path_is_in_memory() -> None:
     assert payload["graph"]["edges"]
     assert payload["pruning"]["max_chars"] is None
     assert payload["reference_issues"] == []
+    assert payload["systems_cost"]["parse_failures"] == 0
+    assert payload["systems_cost"]["cost_basis"] == "not_applicable"
+    assert payload["systems_cost"]["cost_usd"] == 0.0
     assert "run_log" not in payload
     assert json.loads(attribution.to_json()) == payload
 

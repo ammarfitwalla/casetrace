@@ -35,6 +35,7 @@ from .graph import (
     step_tokens,
     validate_references,
 )
+from .pricing import estimate_cost_usd
 from .providers.base import ProviderError
 from .report import GroupSummary, load_run_logs, summarize
 from .schemas import ConfigName, RunLog, Step, Trajectory, VerdictType
@@ -531,6 +532,11 @@ def _emit_attribution(
         console.print(f"wrote run log to {out}")
 
     if as_json:
+        cost = estimate_cost_usd(
+            attribution.model,
+            attribution.result.input_tokens,
+            attribution.result.output_tokens,
+        )
         payload: dict[str, object] = {
             "trace_id": attribution.trajectory.id,
             "config": attribution.config.value,
@@ -541,6 +547,9 @@ def _emit_attribution(
                 "llm_calls": attribution.result.llm_calls,
                 "input_tokens": attribution.result.input_tokens,
                 "output_tokens": attribution.result.output_tokens,
+                "parse_failures": attribution.result.parse_failures,
+                "cost_usd": cost.usd,
+                "cost_basis": cost.basis,
                 "latency_ms": attribution.result.latency_ms,
             },
             "pruning": {
@@ -686,7 +695,9 @@ def _print_eval_summary(summary: GroupSummary) -> None:
         f"mode F1 {_fmt_pct(summary.error_mode_macro_f1)} | "
         f"joint {_fmt_pct(summary.joint_accuracy)} | "
         f"false alarm {_fmt_pct(summary.false_alarm_rate)} | "
-        f"abstain {_fmt_pct(summary.abstention_rate)}"
+        f"abstain {_fmt_pct(summary.abstention_rate)} | "
+        f"parse fail {summary.parse_failures} | "
+        f"cost {_fmt_cost(summary)}"
     )
     if summary.model == "stub":
         console.print(
@@ -699,6 +710,16 @@ def _fmt_pct(value: float | None) -> str:
     if value is None:
         return "n/a"
     return f"{100.0 * value:.1f}%"
+
+
+def _fmt_cost(summary: GroupSummary) -> str:
+    if summary.cost_basis == "unknown":
+        return "n/a"
+    if summary.cost_basis == "mixed":
+        return f"${summary.total_cost_usd:.4f}*"
+    if summary.cost_basis == "not_applicable":
+        return "-"
+    return f"${summary.total_cost_usd:.4f}"
 
 
 def _kind_label(step: Step) -> str:
@@ -733,7 +754,8 @@ def _print_result(result: AttributionResult) -> None:
     console.print(
         f"context tokens: {result.pruned_tokens} "
         f"(saved {result.saved_tokens}, {result.reduction_pct:.1f}%) | "
-        f"llm calls: {result.llm_calls} | {result.latency_ms} ms"
+        f"llm calls: {result.llm_calls} | "
+        f"parse failures: {result.parse_failures} | {result.latency_ms} ms"
     )
 
 

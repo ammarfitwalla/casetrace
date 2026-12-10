@@ -39,6 +39,7 @@ from .graph import (
     ReferenceValidationError,
     validate_references,
 )
+from .pricing import estimate_cost_usd
 from .providers import create_provider
 from .providers.base import Provider
 from .report import GroupSummary, build_report_markdown, load_run_logs, summarize
@@ -140,6 +141,11 @@ class Attribution:
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-ready representation of the attribution."""
 
+        cost = estimate_cost_usd(
+            self.model,
+            self.result.input_tokens,
+            self.result.output_tokens,
+        )
         payload: dict[str, Any] = {
             "trace_id": self.trajectory.id,
             "dataset": self.trajectory.dataset,
@@ -157,6 +163,9 @@ class Attribution:
                 "llm_calls": self.result.llm_calls,
                 "input_tokens": self.result.input_tokens,
                 "output_tokens": self.result.output_tokens,
+                "parse_failures": self.result.parse_failures,
+                "cost_usd": cost.usd,
+                "cost_basis": cost.basis,
                 "latency_ms": self.result.latency_ms,
             },
             "pruning": {

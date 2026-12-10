@@ -161,11 +161,13 @@ Supported configs: `structure_first`, `all_at_once`, `binary_search`,
 `step_by_step`. Supported datasets: `controlled_mixed`, `generic_jsonl`,
 `whowhen_v1_algo`, `whowhen_v1_handcrafted`, `whowhen_pro_text`.
 
-For dataset downloads, label mapping, split freezing, the full reproduction
-sequence, and the labelled 10-trace-per-split CaseTrace vs Who&When comparison,
-see the
+For dataset downloads, label mapping, split freezing, the P0 free-NVIDIA runbook,
+paired bootstrap statistics, and the labelled 10-trace-per-split CaseTrace vs
+Who&When comparison, see the
 [benchmark documentation](https://github.com/ammarfitwalla/casetrace/blob/main/docs/benchmarks.md).
-Do not report `stub` runs as benchmark results.
+The P0 source checkout also includes `scripts/benchmark_stats.py` for paired
+confidence intervals and a prompt/checksum manifest. Do not report `stub` runs as
+benchmark results.
 
 ## How it works
 
@@ -214,15 +216,20 @@ never sent to a judge.
 | `casetrace demo [--trace fault\|clean] [--json]` | Run the bundled offline samples. |
 | `casetrace version` | Print the installed version. |
 
-Providers: `stub` (default), `gemini`, `openai`, `nvidia`, `anthropic`.
+Providers: `stub` (default), `gemini`, `openai`, `nvidia`, `anthropic`. Real
+provider calls use bounded exponential backoff with `Retry-After` support,
+configurable timeouts, corrective JSON parse retries, empty-response checks, and
+secret redaction in error messages.
 
 ## Run logs and reports
 
-`--out` appends one JSON object per run with `run_id`, `dataset`, `config`,
-`model`, trace metadata, pruning info, ground truth, prediction, metrics, and
-cost. Reports group by pruning policy and never mix `lossless`, `truncated`, and
-legacy `unknown` logs. `eval` resumes by default; use `--overwrite` to replace an
-existing log.
+`--out` appends one JSON object per run with `run_id`, `trace_id`, `dataset`,
+`config`, `model`, trace metadata, pruning info, ground truth, prediction,
+metrics, and cost. Cost records include `cost_usd`, a `cost_basis`, and the number
+of `parse_failures`; models without a configured price show `n/a` instead of a
+fabricated `$0.00`. Reports group by pruning policy and never mix `lossless`,
+`truncated`, and legacy `unknown` logs. `eval` resumes by default; use
+`--overwrite` to replace an existing log.
 
 The bundled `controlled_mixed` suite has 40 synthetic traces (10 clean, 10
 planner faults, 10 tool faults, 10 verifier faults). It exercises the pipeline;
@@ -238,9 +245,17 @@ it is not a public benchmark.
   is installed.
 - No official benchmark numbers are claimed. The Who&When comparison in the
   benchmark docs is a small illustrative sample, not a controlled paper rerun.
+  The P0 free-NVIDIA runbook is a judge replication, not a paper reproduction.
+- The free NVIDIA NIM judge may be rate-limited or retired at any time; P0 is run
+  with $0 paid API spend and reports `cost_basis=free_tier`.
+- Who&When v1 declares no dataset license, so publish aggregate statistics only;
+  keep raw rows and trace-derived evidence local.
 - Who&When Pro parser coverage is best-effort and its error-mode F1 is
   uncalibrated against official framework evaluators.
-- Real providers are experimental and are not exercised in CI.
+- Real providers are experimental and are not exercised in CI, though retries,
+  timeouts, parse-failure accounting, and error redaction have offline tests.
+- Models without a built-in price entry show `cost_basis=unknown` and `n/a`;
+  supply contract prices with `CASETRACE_PRICING_FILE`.
 - `ABSTAIN` is supported but its confidence threshold is not calibrated.
 - Framework-specific adapters (OpenTelemetry, LangGraph) are planned; the
   generic adapter is best-effort.
