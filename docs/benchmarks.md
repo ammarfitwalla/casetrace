@@ -163,8 +163,9 @@ casetrace eval --dataset whowhen_pro_text \
 
 For the P0 Who&When v1 benchmark, use one free NVIDIA NIM judge for both
 configs, run the complete splits without `--limit`, and keep lossless pruning
-(the default). Record one output file per split/config so a run is easy to
-resume and audit:
+(the default). Local Ollama is supported for development and pipeline smoke
+tests, but it is not a substitute for the frozen P0 judge. Record one output
+file per split/config so a run is easy to resume and audit:
 
 ```bash
 export NVIDIA_API_KEY=...  # free NIM key; see provider setup below

@@ -5,6 +5,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
+from casetrace.providers import create_provider
 from casetrace.providers.anthropic import AnthropicProvider
 from casetrace.providers.base import ProviderError
 from casetrace.providers.gemini import GeminiProvider
@@ -368,3 +369,39 @@ def test_retry_call_does_not_wrap_provider_error() -> None:
 
     with pytest.raises(ProviderError, match="already wrapped"):
         retry_call("test", fail, policy=RetryPolicy(attempts=2))
+
+
+def test_ollama_provider_uses_local_openai_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = FakeOpenAIModule([_openai_response()])
+    monkeypatch.setitem(sys.modules, "openai", module)
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    _set_retry_env(monkeypatch)
+
+    provider = create_provider("ollama", model="qwen2.5:7b-instruct")
+    assert provider is not None
+    completion = provider.complete(system="system", user="user")
+
+    assert completion.input_tokens == 12
+    assert module.client_kwargs["base_url"] == "http://127.0.0.1:11434/v1"
+    assert module.client_kwargs["api_key"] == "ollama"
+
+
+def test_openai_provider_allows_local_base_url_without_api_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = FakeOpenAIModule([_openai_response()])
+    monkeypatch.setitem(sys.modules, "openai", module)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://127.0.0.1:8000/v1")
+    _set_retry_env(monkeypatch)
+
+    completion = OpenAIProvider(model="local-model").complete(
+        system="system",
+        user="user",
+    )
+
+    assert completion.input_tokens == 12
+    assert module.client_kwargs["base_url"] == "http://127.0.0.1:8000/v1"
+    assert module.client_kwargs["api_key"] == "local"

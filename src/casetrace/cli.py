@@ -172,7 +172,10 @@ def analyze(
     ] = "structure_first",
     provider: Annotated[
         str,
-        typer.Option("--provider", help="stub | gemini | openai | nvidia | anthropic"),
+        typer.Option(
+            "--provider",
+            help="stub | gemini | openai | nvidia | anthropic | ollama",
+        ),
     ] = "stub",
     model: Annotated[
         str | None,
@@ -270,7 +273,10 @@ def eval_command(
     ] = "structure_first",
     provider: Annotated[
         str,
-        typer.Option("--provider", help="stub | gemini | openai | nvidia | anthropic"),
+        typer.Option(
+            "--provider",
+            help="stub | gemini | openai | nvidia | anthropic | ollama",
+        ),
     ] = "stub",
     model: Annotated[
         str | None,

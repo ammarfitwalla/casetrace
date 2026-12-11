@@ -35,6 +35,7 @@ python -m pip install "casetrace[gemini]"
 python -m pip install "casetrace[openai]"
 python -m pip install "casetrace[nvidia]"
 python -m pip install "casetrace[anthropic]"
+python -m pip install "casetrace[ollama]"
 
 # Optional exact token counting
 python -m pip install "casetrace[tokens]"
@@ -67,6 +68,18 @@ casetrace analyze path/to/trace.jsonl --provider gemini --model gemini-2.5-flash
 
 # Or export NVIDIA_API_KEY="..." and use --provider nvidia
 ```
+
+Use a local Ollama model with no hosted API:
+
+```bash
+ollama serve
+ollama pull qwen2.5:7b-instruct
+casetrace analyze path/to/trace.jsonl \
+  --provider ollama --model qwen2.5:7b-instruct
+```
+
+`OLLAMA_BASE_URL` defaults to `http://localhost:11434/v1`. Local models are
+useful for development and smoke testing; they are not the P0 benchmark judge.
 
 Persist a protocol-shaped JSONL run log and build a report:
 
@@ -216,8 +229,8 @@ never sent to a judge.
 | `casetrace demo [--trace fault\|clean] [--json]` | Run the bundled offline samples. |
 | `casetrace version` | Print the installed version. |
 
-Providers: `stub` (default), `gemini`, `openai`, `nvidia`, `anthropic`. Real
-provider calls use bounded exponential backoff with `Retry-After` support,
+Providers: `stub` (default), `gemini`, `openai`, `nvidia`, `anthropic`,
+`ollama`. Real provider calls use bounded exponential backoff with `Retry-After` support,
 configurable timeouts, corrective JSON parse retries, empty-response checks, and
 secret redaction in error messages.
 

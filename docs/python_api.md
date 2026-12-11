@@ -81,7 +81,9 @@ Key behavior:
   judge once per step. See [`docs/benchmarks.md`](benchmarks.md) for the
   baseline definitions.
 - `provider="stub"` is deterministic and offline. Real providers (`"gemini"`,
-  `"openai"`, `"nvidia"`, `"anthropic"`) are experimental.
+  `"openai"`, `"nvidia"`, `"anthropic"`, `"ollama"`) are experimental.
+  `"ollama"` uses the local OpenAI-compatible endpoint at
+  `OLLAMA_BASE_URL` (default `http://localhost:11434/v1`).
 - Passing `out="path/to/runs.jsonl"` appends one protocol-shaped run log and
   exposes it as `attribution.run_log`. Without `out`, nothing is written.
 - `model=` only changes the model label recorded in the run log. For a real

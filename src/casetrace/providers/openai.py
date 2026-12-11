@@ -28,7 +28,7 @@ class OpenAIProvider:
     ) -> None:
         self.model = model
         self._api_key = api_key
-        self._base_url = base_url
+        self._base_url = base_url or os.environ.get("OPENAI_BASE_URL")
         self._max_tokens = max_tokens
         self._client: Any = None
 
@@ -36,8 +36,13 @@ class OpenAIProvider:
         if self._client is not None:
             return self._client
         api_key = self._api_key or os.environ.get("OPENAI_API_KEY")
+        if not api_key and self._base_url:
+            api_key = "local"
         if not api_key:
-            raise ProviderError("set OPENAI_API_KEY to use the openai provider")
+            raise ProviderError(
+                "set OPENAI_API_KEY (or OPENAI_BASE_URL for a local server) "
+                "to use the openai provider"
+            )
         try:
             module = importlib.import_module("openai")
         except ImportError as exc:
