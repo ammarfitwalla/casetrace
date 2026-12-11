@@ -224,6 +224,13 @@ class Evaluation:
             "processed": self.outcome.processed,
             "skipped": self.outcome.skipped,
             "written": self.outcome.written,
+            "failed": self.outcome.failed,
+            "failures": [failure.to_dict() for failure in self.outcome.failures],
+            "failures_path": (
+                str(self.outcome.failures_path)
+                if self.outcome.failures_path is not None
+                else None
+            ),
             "overall": [item.model_dump(mode="json") for item in self.overall],
             "by_token_bucket": [
                 item.model_dump(mode="json") for item in self.by_token_bucket
@@ -329,6 +336,7 @@ def evaluate(
     progress: ProgressCallback | None = None,
     max_chars: int | None = None,
     strict_references: bool = False,
+    continue_on_error: bool = False,
 ) -> Evaluation:
     """Batch-evaluate a dataset and return aggregated summaries.
 
@@ -359,6 +367,10 @@ def evaluate(
             ``None`` (the default) keeps full context for every run.
         strict_references: Validate every selected trace before any run and
             raise :class:`ReferenceValidationError` on invalid references.
+        continue_on_error: Skip a trace whose provider retries are exhausted,
+            record it in ``<out>.failures.jsonl``, and keep evaluating. The
+            trace is not written to the main run log, so a resumed run retries
+            it. Configuration errors still raise immediately.
 
     Returns:
         An :class:`Evaluation` with run logs and overall/per-bucket summaries.
@@ -403,6 +415,7 @@ def evaluate(
         overwrite=overwrite,
         progress=progress,
         max_chars=max_chars,
+        continue_on_error=continue_on_error,
     )
 
     if out is not None:

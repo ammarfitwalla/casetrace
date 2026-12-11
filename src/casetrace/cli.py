@@ -318,6 +318,16 @@ def eval_command(
             help="Fail before writing any logs on invalid references",
         ),
     ] = False,
+    continue_on_error: Annotated[
+        bool,
+        typer.Option(
+            "--continue-on-error",
+            help=(
+                "Skip traces that exhaust provider retries; record them in "
+                "<out>.failures.jsonl and keep going"
+            ),
+        ),
+    ] = False,
     as_json: Annotated[
         bool,
         typer.Option("--json", help="Emit a machine-readable summary"),
@@ -364,6 +374,7 @@ def eval_command(
             progress=None if as_json else _print_eval_progress,
             max_chars=max_chars,
             strict_references=strict_references,
+            continue_on_error=continue_on_error,
         )
     except (AttributionError, ProviderError, ValueError) as exc:
         _fail(str(exc))
@@ -389,6 +400,15 @@ def eval_command(
             "processed": evaluation.outcome.processed,
             "skipped": evaluation.outcome.skipped,
             "written": evaluation.outcome.written,
+            "failed": evaluation.outcome.failed,
+            "failures": [
+                failure.to_dict() for failure in evaluation.outcome.failures
+            ],
+            "failures_path": (
+                str(evaluation.outcome.failures_path)
+                if evaluation.outcome.failures_path is not None
+                else None
+            ),
             "out": str(out),
             "pruning": {"max_chars": evaluation.max_chars},
             "reference_issues": [
@@ -406,8 +426,14 @@ def eval_command(
     console.print(
         f"evaluated {evaluation.outcome.processed} traces for "
         f"{display_dataset}: wrote {evaluation.outcome.written}, "
-        f"skipped {evaluation.outcome.skipped} -> {out}"
+        f"skipped {evaluation.outcome.skipped}, "
+        f"failed {evaluation.outcome.failed} -> {out}"
     )
+    if evaluation.outcome.failed:
+        err_console.print(
+            f"[yellow]warning:[/] {evaluation.outcome.failed} trace(s) exhausted "
+            f"provider retries; see {evaluation.outcome.failures_path}"
+        )
     if overall is not None:
         _print_eval_summary(overall)
 

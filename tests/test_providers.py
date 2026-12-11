@@ -7,7 +7,7 @@ import pytest
 
 from casetrace.providers import create_provider
 from casetrace.providers.anthropic import AnthropicProvider
-from casetrace.providers.base import ProviderError
+from casetrace.providers.base import ProviderError, RetryableProviderError, RetryExhaustedError
 from casetrace.providers.gemini import GeminiProvider
 from casetrace.providers.nvidia import NvidiaProvider
 from casetrace.providers.openai import OpenAIProvider
@@ -369,6 +369,19 @@ def test_retry_call_does_not_wrap_provider_error() -> None:
 
     with pytest.raises(ProviderError, match="already wrapped"):
         retry_call("test", fail, policy=RetryPolicy(attempts=2))
+
+
+def test_retry_call_marks_exhausted_retryable_error() -> None:
+    def fail() -> str:
+        raise RetryableProviderError("empty content")
+
+    with pytest.raises(RetryExhaustedError, match="failed after 2 attempt"):
+        retry_call(
+            "test",
+            fail,
+            policy=RetryPolicy(attempts=2, base_delay=0, max_delay=0, jitter=0),
+            sleep=lambda _: None,
+        )
 
 
 def test_ollama_provider_uses_local_openai_endpoint(

@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import TypeVar
 
-from .base import ProviderError, RetryableProviderError
+from .base import ProviderError, RetryableProviderError, RetryExhaustedError
 
 _LOGGER = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -215,8 +215,10 @@ def retry_call(
     status = _status_code(last_error)
     status_text = f"status {status}: " if status is not None else ""
     detail = redact_secrets(str(last_error)).strip() or type(last_error).__name__
-    raise ProviderError(
-        f"{label} failed after {resolved.attempts if is_retryable(last_error) else 1} "
+    retryable = is_retryable(last_error)
+    error_type = RetryExhaustedError if retryable else ProviderError
+    raise error_type(
+        f"{label} failed after {resolved.attempts if retryable else 1} "
         f"attempt(s): {status_text}{detail}"
     ) from last_error
 

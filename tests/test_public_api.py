@@ -35,6 +35,7 @@ def test_curated_namespace_is_exported() -> None:
         "ProviderError",
         "ReferenceIssue",
         "ReferenceValidationError",
+        "RetryExhaustedError",
         "Trajectory",
         "Verdict",
         "VerdictType",

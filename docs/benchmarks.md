@@ -173,30 +173,30 @@ JUDGE=nvidia/nemotron-3.5-super-vl-120b-a12b
 
 casetrace eval --dataset whowhen_v1_algo \
   --traces "data/whowhen-v1/Who&When/Algorithm-Generated" \
-  --config all_at_once --provider nvidia --model "$JUDGE" \
+  --config all_at_once --provider nvidia --model "$JUDGE" --continue-on-error \
   --out results/p0/algo_all_at_once.jsonl
 
 casetrace eval --dataset whowhen_v1_algo \
   --traces "data/whowhen-v1/Who&When/Algorithm-Generated" \
-  --config structure_first --provider nvidia --model "$JUDGE" \
+  --config structure_first --provider nvidia --model "$JUDGE" --continue-on-error \
   --out results/p0/algo_structure_first.jsonl
 
 casetrace eval --dataset whowhen_v1_handcrafted \
   --traces "data/whowhen-v1/Who&When/Hand-Crafted" \
-  --config all_at_once --provider nvidia --model "$JUDGE" \
+  --config all_at_once --provider nvidia --model "$JUDGE" --continue-on-error \
   --out results/p0/hand_all_at_once.jsonl
 
 casetrace eval --dataset whowhen_v1_handcrafted \
   --traces "data/whowhen-v1/Who&When/Hand-Crafted" \
-  --config structure_first --provider nvidia --model "$JUDGE" \
+  --config structure_first --provider nvidia --model "$JUDGE" --continue-on-error \
   --out results/p0/hand_structure_first.jsonl
 
 casetrace eval --dataset controlled_mixed \
-  --config all_at_once --provider nvidia --model "$JUDGE" \
+  --config all_at_once --provider nvidia --model "$JUDGE" --continue-on-error \
   --out results/p0/controlled_all_at_once.jsonl
 
 casetrace eval --dataset controlled_mixed \
-  --config structure_first --provider nvidia --model "$JUDGE" \
+  --config structure_first --provider nvidia --model "$JUDGE" --continue-on-error \
   --out results/p0/controlled_structure_first.jsonl
 ```
 
@@ -205,6 +205,15 @@ the full run. Runs are resumable: rerunning the same command skips rows already
 present in the output JSONL. Do not add `--max-chars` for the P0 comparison;
 lossless pruning is the benchmark policy. A non-zero `parse_failures` count means
 the judge required corrective JSON retries or abstained after exhausting them.
+
+For long real-provider runs, add `--continue-on-error`. A trace that exhausts
+the provider retry budget is appended to `<out>.failures.jsonl`, the main run
+log stays clean, and the batch keeps going. Because the failed trace is not in
+the main log, rerunning the same command retries it. Retry remaining failures
+before computing paired statistics; missing baseline/treatment pairs still
+fail the stats script unless `--allow-unpaired` is explicit. For the P0 NVIDIA
+run, `CASETRACE_MAX_RETRIES=10` and `CASETRACE_RETRY_MAX_DELAY=120` are
+reasonable starting points.
 
 Provider reliability is configurable without code changes:
 

@@ -14,6 +14,15 @@ class RetryableProviderError(ProviderError):
     """A provider response that is safe to retry, such as an empty completion."""
 
 
+class RetryExhaustedError(ProviderError):
+    """A retryable provider failure that outlasted the configured attempts.
+
+    Configuration errors and non-retryable HTTP failures stay as plain
+    :class:`ProviderError`; batch runners can therefore continue past this
+    subtype without hiding a missing key or a bad request.
+    """
+
+
 @dataclass(frozen=True)
 class Completion:
     """A single model completion plus optional token accounting."""
@@ -54,6 +63,7 @@ __all__ = [
     "Completion",
     "Provider",
     "ProviderError",
+    "RetryExhaustedError",
     "RetryableProviderError",
     "as_int",
 ]

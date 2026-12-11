@@ -8,7 +8,13 @@ from __future__ import annotations
 
 import os
 
-from .base import Completion, Provider, ProviderError, RetryableProviderError
+from .base import (
+    Completion,
+    Provider,
+    ProviderError,
+    RetryableProviderError,
+    RetryExhaustedError,
+)
 
 DEFAULT_MODELS: dict[str, str] = {
     "gemini": "gemini-2.5-flash",
@@ -62,6 +68,7 @@ __all__ = [
     "DEFAULT_MODELS",
     "Provider",
     "ProviderError",
+    "RetryExhaustedError",
     "RetryableProviderError",
     "create_provider",
 ]

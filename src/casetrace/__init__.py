@@ -52,6 +52,7 @@ from .providers import (
     Completion,
     Provider,
     ProviderError,
+    RetryExhaustedError,
     create_provider,
 )
 from .report import GroupSummary, load_run_logs, summarize
@@ -102,6 +103,7 @@ __all__ = [
     "PruningMode",
     "Provider",
     "ProviderError",
+    "RetryExhaustedError",
     "ReferenceIssue",
     "ReferenceValidationError",
     "RunLog",
