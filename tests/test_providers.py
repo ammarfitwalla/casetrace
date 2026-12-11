@@ -235,6 +235,8 @@ def test_nvidia_provider_uses_openai_compatible_client(
     ).complete(system="system", user="user")
 
     assert completion.text.startswith("{")
+    assert completion.input_tokens == 12
+    assert completion.output_tokens == 7
     assert module.client_kwargs["base_url"] == "https://integrate.api.nvidia.com/v1"
     assert module.client_kwargs["api_key"] == "nvapi-test"
     assert module.completions.calls[0]["temperature"] == 0.1
@@ -369,6 +371,27 @@ def test_retry_call_does_not_wrap_provider_error() -> None:
 
     with pytest.raises(ProviderError, match="already wrapped"):
         retry_call("test", fail, policy=RetryPolicy(attempts=2))
+
+
+def test_retry_call_retries_timeout_error() -> None:
+    calls = 0
+
+    def flaky() -> str:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise TimeoutError("request timed out")
+        return "ok"
+
+    result = retry_call(
+        "test",
+        flaky,
+        policy=RetryPolicy(attempts=2, base_delay=0, max_delay=0, jitter=0),
+        sleep=lambda _: None,
+    )
+
+    assert result == "ok"
+    assert calls == 2
 
 
 def test_retry_call_marks_exhausted_retryable_error() -> None:

@@ -334,6 +334,31 @@ evaluation = evaluate(
 print(evaluation.summary)
 ```
 
+## Release gate for real providers
+
+Normal CI is offline. Before a release that changes a provider, run one manual
+live smoke with a real key and inspect the JSONL accounting. This is a release
+gate, not a CI job, so paid or rate-limited APIs never block normal pull
+requests:
+
+```bash
+export NVIDIA_API_KEY=...  # use the free NIM key for the P0 judge
+JUDGE=nvidia/nemotron-3.5-super-vl-120b-a12b
+CASETRACE_MAX_RETRIES=10 CASETRACE_RETRY_MAX_DELAY=120 \
+  uv run casetrace eval --dataset controlled_mixed \
+  --provider nvidia --model "$JUDGE" --limit 3 \
+  --out results/smoke_nvidia.jsonl --overwrite --continue-on-error
+uv run casetrace report --input results/smoke_nvidia.jsonl
+```
+
+Check that the three rows have non-null `systems_cost.judge_input_tokens` and
+`judge_output_tokens`, a truthful `cost_basis` (`free_tier` for the free NIM
+endpoint, `unknown` for an unpriced model), and a visible `parse_failures`
+count. A provider change is not release-ready if it silently reports `$0` for an
+unpriced model or hides empty responses as successful calls. The publish
+workflow reruns the offline gate (`ruff`, `mypy`, `pytest`, `casetrace demo`);
+the live smoke stays manual.
+
 ## Limitations
 
 - No full-split benchmark numbers are claimed in this branch yet. The sample

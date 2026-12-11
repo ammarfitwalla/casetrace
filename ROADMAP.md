@@ -149,15 +149,15 @@ Estimate: 2-3 days, with the OTel adapter as the main cut candidate.
 
 ### M3: Harden real providers
 
-- [ ] Keep the existing retry/timeout/empty-response/redaction behavior.
-- [ ] Verify token and cost accounting for every provider; unknown prices stay
+- [x] Keep the existing retry/timeout/empty-response/redaction behavior.
+- [x] Verify token and cost accounting for every provider; unknown prices stay
       `unknown`, never fabricated as `$0`.
-- [ ] Add fake-SDK tests for rate limits, timeouts, empty responses, malformed
+- [x] Add fake-SDK tests for rate limits, timeouts, empty responses, malformed
       JSON, and missing keys.
-- [ ] Add a gated live smoke workflow or documented release gate for one real
+- [x] Add a gated live smoke workflow or documented release gate for one real
       provider; do not make normal CI depend on paid or rate-limited APIs.
-- [ ] Document provider-specific environment variables and failure behavior.
-- [ ] Keep provider errors actionable and free of secrets.
+- [x] Document provider-specific environment variables and failure behavior.
+- [x] Keep provider errors actionable and free of secrets.
 
 Gate: a misconfigured provider fails clearly, a transient failure retries, and
 a successful call records usage and cost basis.
