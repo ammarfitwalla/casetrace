@@ -115,15 +115,15 @@ Estimate: 0.5-1 day after the run finishes.
 
 ### M1: Freeze the developer API
 
-- [ ] Freeze the documented top-level exports and write the deprecation policy.
-- [ ] Make `Attribution`, `Evaluation`, `Verdict`, and `RunLog` behavior
+- [x] Freeze the documented top-level exports and write the deprecation policy.
+- [x] Make `Attribution`, `Evaluation`, `Verdict`, and `RunLog` behavior
       explicit; additive-only changes to the run-log schema in `1.x`.
-- [ ] Define the error taxonomy: invalid trace, reference validation, provider
+- [x] Define the error taxonomy: invalid trace, reference validation, provider
       configuration, provider response, parse exhaustion, and cost unknown.
-- [ ] Add type-checked convenience helpers for constructing traces in code.
-- [ ] Decide and document that 1.0 is sync-first; async support is a `1.x`
+- [x] Add type-checked convenience helpers for constructing traces in code.
+- [x] Decide and document that 1.0 is sync-first; async support is a `1.x`
       follow-up unless it is explicitly pulled into the Must list.
-- [ ] Add API contract tests that fail if public names or result fields change.
+- [x] Add API contract tests that fail if public names or result fields change.
 
 Gate: a developer can embed `attribute()` and `evaluate()` without importing
 private modules or reading the benchmark docs.

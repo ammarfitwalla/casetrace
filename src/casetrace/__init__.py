@@ -33,6 +33,7 @@ from .baselines import (
     BinarySearchJudge,
     StepByStepJudge,
 )
+from .build import TraceBuilder
 from .graph import (
     DependencyGraph,
     GraphEdge,
@@ -114,6 +115,7 @@ __all__ = [
     "StepStatus",
     "StructureFirstAttributor",
     "SystemsCost",
+    "TraceBuilder",
     "Trajectory",
     "Verdict",
     "VerdictType",

@@ -123,6 +123,36 @@ print(attribution.verdict.agent, attribution.verdict.step)
 print(attribution.to_json())
 ```
 
+Build a trace in code without hand-assigning step indices:
+
+```python
+from casetrace import TraceBuilder, attribute
+
+trace = (
+    TraceBuilder(id="run-123", dataset="my_agent")
+    .add("planner", kind="plan", content="Fetch the price, then verify it.")
+    .add("executor", kind="tool_call", tool_name="http_get", tool_input={"url": "..."})
+    .add(
+        "executor",
+        kind="tool_result",
+        tool_name="http_get",
+        tool_output='{"unit_price": 120}',
+        references=[1],
+    )
+    .add(
+        "verifier",
+        kind="verify",
+        content="Verified the total.",
+        references=[2],
+        status="error",
+        error_type="arithmetic_error",
+    )
+    .build()
+)
+
+print(attribute(trace).verdict.verdict)
+```
+
 Persist a run log, evaluate a suite, then report:
 
 ```python
@@ -154,6 +184,8 @@ except ReferenceValidationError as exc:
 a named benchmark with local `data=` and optional `split=`. The full signatures,
 result properties, error handling, and custom providers are in the
 [Python API documentation](https://github.com/ammarfitwalla/casetrace/blob/main/docs/python_api.md).
+The 1.0 freeze, deprecation policy, and error taxonomy are in
+[API stability](https://github.com/ammarfitwalla/casetrace/blob/main/docs/api_stability.md).
 Runnable examples are in
 [python_api.py](https://github.com/ammarfitwalla/casetrace/blob/main/examples/python_api.py)
 and
