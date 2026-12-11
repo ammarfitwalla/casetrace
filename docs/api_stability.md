@@ -105,3 +105,9 @@ result = attribute(trace)
 `TraceBuilder.add` assigns indices in insertion order. Pass `metadata=` to the
 builder or to `build` inputs when you want to attach scoring ground truth; the
 real judge never receives `metadata.ground_truth`.
+
+Custom formats do not need a patch or registration. An adapter is any callable
+that returns a validated `Trajectory`; the `TraceAdapter` protocol documents
+that shape. Normalize your log, then pass the result to `attribute` or
+`evaluate`. The bundled OpenAI-style adapter is
+`parse_openai_messages` / `load_openai_messages`.

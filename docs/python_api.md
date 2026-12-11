@@ -43,6 +43,65 @@ the actual JSON/JSONL path as the source instead. Benchmark data is not bundled;
 point `data=` at a local JSON/JSONL export or a directory of per-trace JSON
 files.
 
+### OpenAI-style chat transcripts
+
+If your agent already logs chat messages, normalize them with
+`parse_openai_messages` or `load_openai_messages`:
+
+```python
+from casetrace import attribute, parse_openai_messages
+
+trace = parse_openai_messages(
+    [
+        {"role": "system", "content": "You fetch prices and verify totals."},
+        {"role": "user", "content": "What is the total for 3 units?"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {
+                        "name": "http_get",
+                        "arguments": '{"url": "https://api.example.com/price"}',
+                    },
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "name": "http_get",
+            "content": '{"unit_price": 120}',
+        },
+        {"role": "assistant", "content": "The total is 300."},
+        # Optional fields your logger can add; the OpenAI API does not send them.
+        # "status": "error",
+        # "error_type": "arithmetic_error",
+    ],
+    id="support-agent-001",
+    dataset="my_agent",
+)
+
+result = attribute(trace)
+```
+
+`attribute("chat.json")` also auto-detects a JSON object with a `messages` list
+and no `steps`. `load_openai_messages` accepts a wrapper object (`messages`,
+optional `id`/`dataset`/`final_output`) or a raw JSON array of messages.
+Assistant tool calls become `tool_call` steps, tool results become
+`tool_result` steps with a reference to the requesting assistant, and the
+original tool-call object stays in step metadata. Optional `status` and
+`error_type` fields on a message are copied to the step, which lets the offline
+`stub` judge demonstrate a fault; real logs usually omit them. See
+[`examples/openai_chat.py`](../examples/openai_chat.py).
+
+An adapter is any callable that returns a validated `Trajectory`; the
+`TraceAdapter` protocol documents that shape. There is no registration step:
+normalize with your function, then call `attribute` or `evaluate`. Custom
+adapters never need to patch CaseTrace.
+
 ## `attribute`
 
 ```python

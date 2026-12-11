@@ -153,6 +153,20 @@ trace = (
 print(attribute(trace).verdict.verdict)
 ```
 
+Already log OpenAI-style chat messages? Normalize them directly:
+
+```python
+from casetrace import attribute, parse_openai_messages
+
+trace = parse_openai_messages(messages, id="run-123", dataset="my_agent")
+print(attribute(trace).verdict.verdict)
+```
+
+`attribute("chat.json")` also auto-detects a JSON object with a `messages` list.
+Custom formats only need a callable that returns a validated `Trajectory`; see
+the `TraceAdapter` protocol in the
+[Python API documentation](https://github.com/ammarfitwalla/casetrace/blob/main/docs/python_api.md).
+
 Persist a run log, evaluate a suite, then report:
 
 ```python

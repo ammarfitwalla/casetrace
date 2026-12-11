@@ -10,13 +10,13 @@ from __future__ import annotations
 
 import importlib.resources
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from pydantic import ValidationError
 
-from .schemas import GroundTruth, Step, StepKind, Trajectory
+from .schemas import GroundTruth, Step, StepKind, StepStatus, Trajectory
 
 CONTROLLED_DATASET = "controlled_mixed"
 CONTROLLED_SUITE_FILE = "controlled_mixed.jsonl"
@@ -40,20 +40,60 @@ class AdapterError(ValueError):
     """Raised when a trace file cannot be read or normalized."""
 
 
+class TraceAdapter(Protocol):
+    """A callable that normalizes a user format into a validated trajectory.
+
+    Adapters are plain functions or callables. There is no registration step:
+    call the adapter, then pass the returned :class:`Trajectory` to
+    :func:`casetrace.attribute` or :func:`casetrace.evaluate`.
+    """
+
+    def __call__(self, source: Any) -> Trajectory:
+        """Return one validated trajectory."""
+
+        ...
+
+
 def parse_trajectory(payload: dict[str, Any]) -> Trajectory:
-    """Validate one decoded JSON object as a :class:`Trajectory`."""
+    """Validate one decoded JSON object as a :class:`Trajectory`.
+
+    A chat object with a ``messages`` list and no ``steps`` is normalized with
+    :func:`parse_openai_messages` first.
+    """
+
+    if "steps" not in payload and isinstance(payload.get("messages"), list):
+        metadata = payload.get("metadata")
+        return parse_openai_messages(
+            payload["messages"],
+            id=(
+                _optional_text(payload.get("id"))
+                or _optional_text(payload.get("trace_id"))
+                or "openai_chat"
+            ),
+            dataset=_optional_text(payload.get("dataset")) or "openai_chat",
+            final_output=_optional_text(payload.get("final_output")),
+            metadata=metadata if isinstance(metadata, Mapping) else None,
+        )
 
     try:
         return Trajectory.model_validate(payload)
     except ValidationError as exc:
-        raise AdapterError(f"invalid trajectory: {exc}") from exc
+        raise AdapterError(
+            f"invalid trajectory: {_format_validation_error(exc)}"
+        ) from exc
 
 
 def load_trajectories(path: str | Path) -> list[Trajectory]:
     """Load every trajectory contained in ``path``."""
 
     source = Path(path)
-    return [parse_trajectory(record) for record in _read_json_records(source)]
+    trajectories: list[Trajectory] = []
+    for position, record in enumerate(_read_json_records(source)):
+        try:
+            trajectories.append(parse_trajectory(record))
+        except AdapterError as exc:
+            raise AdapterError(f"trace[{position}] in {source}: {exc}") from exc
+    return trajectories
 
 
 def load_trajectory(
@@ -108,6 +148,199 @@ def load_controlled_suite() -> list[Trajectory]:
     )
     with importlib.resources.as_file(resource) as path:
         return load_trajectories(path)
+
+
+def parse_openai_messages(
+    messages: Sequence[Mapping[str, Any]],
+    *,
+    id: str = "openai_chat",
+    dataset: str = "openai_chat",
+    final_output: str | None = None,
+    metadata: Mapping[str, Any] | None = None,
+) -> Trajectory:
+    """Normalize OpenAI-style chat messages into a :class:`Trajectory`.
+
+    Supports ``system``, ``user``, ``assistant``, ``tool``, and legacy
+    ``function`` messages. Assistant tool calls become ``tool_call`` steps;
+    tool results become ``tool_result`` steps and reference the assistant step
+    that requested them. The original tool-call objects remain in step
+    metadata.
+    """
+
+    if not messages:
+        raise AdapterError("OpenAI chat trace has no messages")
+
+    steps: list[Step] = []
+    tool_names: dict[str, str] = {}
+    last_assistant: int | None = None
+
+    for index, message in enumerate(messages):
+        if not isinstance(message, Mapping):
+            raise AdapterError(f"messages[{index}] is not an object")
+        role = _optional_text(message.get("role"))
+        if role is None:
+            raise AdapterError(f"messages[{index}].role is required")
+        role = role.lower()
+        name = _optional_text(message.get("name"))
+        content = _openai_content(message.get("content"))
+        step_metadata: dict[str, Any] = {"role": role}
+        if name is not None:
+            step_metadata["name"] = name
+
+        kind = StepKind.OTHER
+        tool_name: str | None = None
+        tool_input: dict[str, Any] | None = None
+        tool_output: str | None = None
+        references: list[int] = []
+
+        if role == "assistant":
+            tool_calls = message.get("tool_calls")
+            function_call = message.get("function_call")
+            if isinstance(tool_calls, list) and tool_calls:
+                kind = StepKind.TOOL_CALL
+                step_metadata["tool_calls"] = tool_calls
+                tool_name, tool_input = _openai_first_tool(tool_calls)
+                for call in tool_calls:
+                    if not isinstance(call, Mapping):
+                        continue
+                    call_id = _optional_text(call.get("id"))
+                    function = call.get("function")
+                    if call_id and isinstance(function, Mapping):
+                        call_name = _optional_text(function.get("name"))
+                        if call_name:
+                            tool_names[call_id] = call_name
+                if not content:
+                    content = json.dumps(tool_calls, sort_keys=True)
+            elif isinstance(function_call, Mapping):
+                kind = StepKind.TOOL_CALL
+                step_metadata["function_call"] = function_call
+                tool_name = _optional_text(function_call.get("name"))
+                tool_input = _openai_arguments(function_call.get("arguments"))
+                if not content:
+                    content = json.dumps(function_call, sort_keys=True)
+            else:
+                kind = StepKind.DECISION
+            last_assistant = index
+        elif role in {"tool", "function"}:
+            kind = StepKind.TOOL_RESULT
+            call_id = _optional_text(message.get("tool_call_id"))
+            if call_id is not None:
+                step_metadata["tool_call_id"] = call_id
+            tool_name = name or tool_names.get(call_id or "")
+            tool_output = content
+            if last_assistant is not None:
+                references = [last_assistant]
+        elif role == "user":
+            kind = StepKind.RELAY
+        elif role == "system":
+            kind = StepKind.OTHER
+
+        agent = name or (
+            "tool" if role in {"tool", "function"} else role
+        )
+        step_status = (
+            StepStatus.ERROR
+            if (_optional_text(message.get("status")) or "").lower() == "error"
+            else StepStatus.OK
+        )
+        steps.append(
+            Step(
+                index=index,
+                agent=agent,
+                kind=kind,
+                content=content,
+                tool_name=tool_name,
+                tool_input=tool_input,
+                tool_output=tool_output,
+                references=references,
+                status=step_status,
+                error_type=_optional_text(message.get("error_type")),
+                metadata=step_metadata,
+            )
+        )
+
+    if final_output is None:
+        for step in reversed(steps):
+            if step.kind is StepKind.DECISION and step.content:
+                final_output = step.content
+                break
+
+    base_metadata = dict(metadata or {})
+    base_metadata.setdefault("source", "openai_chat")
+    return Trajectory(
+        id=id,
+        dataset=dataset,
+        steps=steps,
+        final_output=final_output,
+        metadata=base_metadata,
+    )
+
+
+def load_openai_messages(
+    source: str | Path,
+    *,
+    id: str | None = None,
+    dataset: str = "openai_chat",
+    final_output: str | None = None,
+    metadata: Mapping[str, Any] | None = None,
+) -> Trajectory:
+    """Load one OpenAI-style chat trace from a JSON object or message array."""
+
+    path = Path(source)
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        raise AdapterError(f"cannot read {path}: {exc}") from exc
+    if not text.strip():
+        raise AdapterError(f"{path} is empty")
+    try:
+        decoded = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise AdapterError(f"invalid JSON in {path}: {exc}") from exc
+
+    base_metadata = dict(metadata or {})
+    if isinstance(decoded, Mapping):
+        messages = decoded.get("messages")
+        if messages is None and "role" in decoded:
+            messages = [decoded]
+        if not isinstance(messages, list):
+            raise AdapterError(
+                f"{path} must contain a 'messages' list or one chat message object"
+            )
+        trace_id = (
+            id
+            or _optional_text(decoded.get("id"))
+            or _optional_text(decoded.get("trace_id"))
+            or path.stem
+        )
+        trace_dataset = dataset
+        if dataset == "openai_chat":
+            trace_dataset = _optional_text(decoded.get("dataset")) or dataset
+        if final_output is None:
+            final_output = _optional_text(decoded.get("final_output"))
+        extra = decoded.get("metadata")
+        if isinstance(extra, Mapping):
+            base_metadata = {**extra, **base_metadata}
+        return parse_openai_messages(
+            messages,
+            id=trace_id,
+            dataset=trace_dataset,
+            final_output=final_output,
+            metadata=base_metadata,
+        )
+
+    if isinstance(decoded, list):
+        return parse_openai_messages(
+            decoded,
+            id=id or path.stem,
+            dataset=dataset,
+            final_output=final_output,
+            metadata=base_metadata,
+        )
+
+    raise AdapterError(
+        f"{path} must contain a JSON object or an array of chat messages"
+    )
 
 
 def load_named_dataset(
@@ -587,6 +820,74 @@ def _decode_json_field(value: Any) -> Any:
     return value
 
 
+def _format_validation_error(exc: ValidationError) -> str:
+    parts: list[str] = []
+    for error in exc.errors():
+        location = ".".join(str(part) for part in error.get("loc", ()))
+        message = str(error.get("msg", "invalid value"))
+        parts.append(f"{location}: {message}" if location else message)
+    return "; ".join(parts) or str(exc)
+
+
+def _openai_content(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        parts: list[str] = []
+        for part in value:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, Mapping):
+                text = part.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+                else:
+                    parts.append(json.dumps(part, sort_keys=True))
+            else:
+                parts.append(str(part))
+        return "\n".join(part for part in parts if part)
+    if isinstance(value, Mapping):
+        text = value.get("text")
+        if isinstance(text, str):
+            return text
+        return json.dumps(value, sort_keys=True)
+    return str(value)
+
+
+def _openai_arguments(value: Any) -> dict[str, Any] | None:
+    if isinstance(value, Mapping):
+        return dict(value)
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return None
+        try:
+            decoded = json.loads(stripped)
+        except json.JSONDecodeError:
+            return {"arguments": stripped}
+        if isinstance(decoded, Mapping):
+            return dict(decoded)
+        return {"arguments": decoded}
+    return None
+
+
+def _openai_first_tool(
+    tool_calls: Sequence[Any],
+) -> tuple[str | None, dict[str, Any] | None]:
+    first = tool_calls[0]
+    if not isinstance(first, Mapping):
+        return None, None
+    function = first.get("function")
+    if not isinstance(function, Mapping):
+        return None, None
+    return (
+        _optional_text(function.get("name")),
+        _openai_arguments(function.get("arguments")),
+    )
+
+
 def _optional_text(value: Any) -> str | None:
     if isinstance(value, str):
         stripped = value.strip()
@@ -630,14 +931,17 @@ __all__ = [
     "AdapterError",
     "BENCHMARK_DATASETS",
     "CONTROLLED_DATASET",
+    "TraceAdapter",
     "WHOWHEN_PRO_DATASETS",
     "WHOWHEN_V1_DATASETS",
     "load_controlled_suite",
     "load_named_dataset",
+    "load_openai_messages",
     "load_trajectories",
     "load_trajectory",
     "load_whowhen_pro",
     "load_whowhen_v1",
+    "parse_openai_messages",
     "parse_trajectory",
     "parse_whowhen_pro",
     "parse_whowhen_v1",

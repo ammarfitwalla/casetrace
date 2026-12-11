@@ -132,15 +132,16 @@ Estimate: 1-2 days.
 
 ### M2: Make trace ingestion genuinely drop-in
 
-- [ ] Keep `Trajectory`, mapping, JSON, and JSONL support.
-- [ ] Add and document an OpenAI-style chat-message adapter.
-- [ ] Define the adapter contract so users can add their own format without
+- [x] Keep `Trajectory`, mapping, JSON, and JSONL support.
+- [x] Add and document an OpenAI-style chat-message adapter.
+- [x] Define the adapter contract so users can add their own format without
       patching CaseTrace.
-- [ ] Add a copy-paste example that starts from a user trace, not a benchmark
+- [x] Add a copy-paste example that starts from a user trace, not a benchmark
       row.
-- [ ] Add validation errors that point at the offending field and step.
-- [ ] If time remains, add an OpenTelemetry GenAI span adapter; otherwise defer
-      it with a ticket before 1.0.
+- [x] Add validation errors that point at the offending field and step.
+- [ ] Add an OpenTelemetry GenAI span adapter. Deferred to `1.x`; tracked in
+      issue #2. The other two non-benchmark ingestion paths (native schema and
+      OpenAI-style chat) are tested for 1.0.
 
 Gate: at least two non-benchmark ingestion paths work and are tested.
 
