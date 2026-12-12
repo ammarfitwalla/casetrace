@@ -263,6 +263,33 @@ system prompt. Keep
 the frozen prompt hashes with the results; do not tune prompts on the evaluation
 split after seeing the full-run numbers.
 
+Do not pool Algorithm-Generated, Hand-Crafted, and controlled runs into one
+headline number. Run the script once per dataset and label each table:
+
+```bash
+uv run python scripts/benchmark_stats.py \
+  results/p0/algo_all_at_once.jsonl results/p0/algo_structure_first.jsonl \
+  --out-json results/p0/stats_algo.json --out-md results/p0/stats_algo.md \
+  --manifest results/p0/manifest_algo.json \
+  --dataset-revision 59b9fcba1aaed7bbf206b5f4d3c68b8face2f49c
+
+uv run python scripts/benchmark_stats.py \
+  results/p0/hand_all_at_once.jsonl results/p0/hand_structure_first.jsonl \
+  --out-json results/p0/stats_hand.json --out-md results/p0/stats_hand.md \
+  --manifest results/p0/manifest_hand.json \
+  --dataset-revision 59b9fcba1aaed7bbf206b5f4d3c68b8face2f49c
+
+uv run python scripts/benchmark_stats.py \
+  results/p0/controlled_all_at_once.jsonl \
+  results/p0/controlled_structure_first.jsonl \
+  --out-json results/p0/stats_controlled.json \
+  --out-md results/p0/stats_controlled.md \
+  --manifest results/p0/manifest_controlled.json
+```
+
+The controlled suite is synthetic, so its false-alarm rate is a pipeline check,
+not a naturalistic estimate.
+
 ## Sample comparison with the Who&When paper
 
 The table below is an **illustrative local run**, not a reproduction of the
