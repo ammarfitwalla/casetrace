@@ -23,6 +23,8 @@ insufficient. Context handling is lossless by default; truncation is explicit.
 · [debug a failing agent](https://github.com/ammarfitwalla/casetrace/blob/main/docs/walkthrough.md)
 · [CI recipe](https://github.com/ammarfitwalla/casetrace/blob/main/docs/ci.md)
 · [benchmarks](https://github.com/ammarfitwalla/casetrace/blob/main/docs/benchmarks.md)
+· [1.0 release notes](https://github.com/ammarfitwalla/casetrace/blob/main/docs/release_notes_1.0.md)
+· [post-1.0 backlog](https://github.com/ammarfitwalla/casetrace/blob/main/docs/post_1.0_backlog.md)
 · [changelog](https://github.com/ammarfitwalla/casetrace/blob/main/CHANGELOG.md)
 · [attribution protocol](https://github.com/ammarfitwalla/casetrace/blob/main/casetrace_attribution_protocol.md)
 
