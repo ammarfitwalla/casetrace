@@ -181,11 +181,11 @@ Estimate: 1 day.
 
 ### M5: Documentation and final validation
 
-- [ ] Rewrite the quickstart around embedding CaseTrace in an application.
-- [ ] Document the stable API, adapters, providers, errors, and cost fields.
-- [ ] Add a CI recipe and a "debug a failing agent" walkthrough.
+- [x] Rewrite the quickstart around embedding CaseTrace in an application.
+- [x] Document the stable API, adapters, providers, errors, and cost fields.
+- [x] Add a CI recipe and a "debug a failing agent" walkthrough.
 - [ ] Publish benchmark results with honest limitations and negative findings.
-- [ ] Add a troubleshooting section for keys, rate limits, and parse failures.
+- [x] Add a troubleshooting section for keys, rate limits, and parse failures.
 - [ ] Run the complete release gate from a clean environment.
 - [ ] Write release notes that state what 1.0 does and does not guarantee.
 

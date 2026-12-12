@@ -20,7 +20,10 @@ insufficient. Context handling is lossless by default; truncation is explicit.
 
 **Docs:** [project overview](https://github.com/ammarfitwalla/casetrace/blob/main/project_overview.md)
 · [Python API](https://github.com/ammarfitwalla/casetrace/blob/main/docs/python_api.md)
+· [debug a failing agent](https://github.com/ammarfitwalla/casetrace/blob/main/docs/walkthrough.md)
+· [CI recipe](https://github.com/ammarfitwalla/casetrace/blob/main/docs/ci.md)
 · [benchmarks](https://github.com/ammarfitwalla/casetrace/blob/main/docs/benchmarks.md)
+· [changelog](https://github.com/ammarfitwalla/casetrace/blob/main/CHANGELOG.md)
 · [attribution protocol](https://github.com/ammarfitwalla/casetrace/blob/main/casetrace_attribution_protocol.md)
 
 ## Install
@@ -44,9 +47,65 @@ python -m pip install "casetrace[tokens]"
 uv tool install casetrace
 ```
 
-## Quickstart
+## Quickstart: embed CaseTrace
 
-The offline demo is deterministic and needs no API key or network:
+Install the package, build a trace in code, and attribute it:
+
+```python
+from casetrace import TraceBuilder, attribute
+
+trace = (
+    TraceBuilder(id="run-123", dataset="my_agent")
+    .add("planner", kind="plan", content="Fetch the price, then verify the total.")
+    .add("executor", kind="tool_call", tool_name="http_get", tool_input={"url": "..."})
+    .add(
+        "executor",
+        kind="tool_result",
+        tool_name="http_get",
+        tool_output='{"unit_price": 120}',
+        references=[1],
+    )
+    .add(
+        "verifier",
+        kind="verify",
+        content="Checked the total.",
+        references=[2],
+        status="error",
+        error_type="arithmetic_error",
+    )
+    .build()
+)
+
+result = attribute(trace)  # offline stub, no key or network
+verdict = result.verdict
+print(verdict.verdict, verdict.agent, verdict.step, verdict.error_mode)
+```
+
+`attribute` returns an `Attribution` with the verdict, token accounting, and an
+optional run log. Pass `out="results/runs.jsonl"` to persist it. Use
+`evaluate(...)` for a suite and `build_report(...)` for Markdown. The full
+surface is in the [Python API documentation](https://github.com/ammarfitwalla/casetrace/blob/main/docs/python_api.md).
+
+To call a real provider, install its extra and pass a provider and model:
+
+```python
+# python -m pip install "casetrace[nvidia]"
+result = attribute(
+    trace,
+    provider="nvidia",
+    model="nvidia/nemotron-3.5-super-vl-120b-a12b",
+)
+```
+
+Set `NVIDIA_API_KEY`, `GOOGLE_API_KEY`, `OPENAI_API_KEY`, or
+`ANTHROPIC_API_KEY` in the environment. See the
+[Python API documentation](https://github.com/ammarfitwalla/casetrace/blob/main/docs/python_api.md)
+for adapters, custom providers, errors, and cost fields.
+
+## Command line
+
+The same engine is available as a CLI. The offline demo is deterministic and
+needs no API key or network:
 
 ```bash
 casetrace demo                 # faulted sample
@@ -293,6 +352,31 @@ fabricated `$0.00`. Reports group by pruning policy and never mix `lossless`,
 The bundled `controlled_mixed` suite has 40 synthetic traces (10 clean, 10
 planner faults, 10 tool faults, 10 verifier faults). It exercises the pipeline;
 it is not a public benchmark.
+
+## Troubleshooting
+
+- **Missing key:** real providers read `NVIDIA_API_KEY`, `GOOGLE_API_KEY`,
+  `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY` from the environment. The error names
+  the missing variable; the key is never written to a run log.
+- **Rate limits or empty responses:** providers retry with bounded exponential
+  backoff and honor `Retry-After`. Tune the budget with
+  `CASETRACE_MAX_RETRIES`, `CASETRACE_RETRY_BASE_DELAY`,
+  `CASETRACE_RETRY_MAX_DELAY`, and `CASETRACE_RETRY_JITTER`. Raise the request
+  timeout with `CASETRACE_HTTP_TIMEOUT` (or the provider-specific timeout
+  variable).
+- **A single trace keeps failing:** `eval --continue-on-error` writes it to
+  `<out>.failures.jsonl` and keeps the main run log clean. Re-run the same
+  command to retry only the missing traces; `--overwrite` starts fresh.
+- **Parse failures:** `parse_failures` counts judge responses that needed a
+  corrective retry. The run log keeps the final prediction and the failure
+  count; a trace that exhausts retries is reported as failed rather than
+  silently scored.
+- **Cost looks like `n/a`:** the model has no built-in price. Add a local
+  snapshot with `CASETRACE_PRICING_FILE`; unknown prices are never reported as
+  `$0.00`.
+- **Unexpected `ABSTAIN`:** abstention is conservative and its threshold is not
+  calibrated. Inspect the verdict evidence and retry with a stronger judge
+  before treating it as a healthy run.
 
 ## Limitations
 
