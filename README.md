@@ -11,10 +11,10 @@ trace, builds a deterministic handoff/tool graph, and asks a structured judge:
 It can also return **NO_FAULT** for healthy runs or **ABSTAIN** when evidence is
 insufficient. Context handling is lossless by default; truncation is explicit.
 
-> **Status: v0.5.0 is published on PyPI.** This release adds the full P0
-> free-NVIDIA Who&When v1 comparison, per-trace failure sidecars, the frozen
-> developer API, OpenAI-style chat ingestion, and hardened real providers. The
-> P0 results are a free-judge replication, not a paper reproduction; see the
+> **Status: v1.0.0 is published on PyPI.** This release freezes the top-level
+> Python API for developer drop-in use and publishes the full P0 free-NVIDIA
+> Who&When v1 comparison. The P0 results are a free-judge replication, not a
+> paper reproduction; see the
 > [benchmark documentation](https://github.com/ammarfitwalla/casetrace/blob/main/docs/benchmarks.md)
 > for aggregate results, confidence intervals, and limitations.
 

@@ -5,6 +5,19 @@ All notable changes to CaseTrace are documented here.
 The project follows Semantic Versioning for the documented top-level Python API.
 Until `v1.0.0`, minor releases may still include breaking API changes.
 
+## v1.0.0 - 2026-12-12
+
+### Added
+- 1.0 developer drop-in release: frozen top-level Python API, API stability/deprecation contract, and explicit error taxonomy.
+- Full P0 free-NVIDIA Who&When v1 aggregate results published with paired bootstrap confidence intervals, prompt hashes, run-log checksums, and limitations.
+
+### Changed
+- Promoted the 0.5.0 developer surface and benchmark evidence to the 1.0 release line.
+- The P0 comparison remains negative/inconclusive: `structure_first` shows a small, non-significant agent-accuracy point-estimate advantage on Who&When v1, while exact-step/joint accuracy is flat and controlled false alarms are 0% for both configs.
+
+### Security
+- Exposed NVIDIA and Gemini development keys were rotated before the 1.0 release (user-confirmed).
+
 ## v0.5.0 - 2026-12-12
 
 ### Added
