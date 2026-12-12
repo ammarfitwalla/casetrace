@@ -167,12 +167,12 @@ Estimate: 1-2 days.
 ### M4: Security, packaging, and release engineering
 
 - [ ] Rotate the exposed NVIDIA and Gemini keys before release.
-- [ ] Add secret scanning to CI and verify redaction in logs/errors.
-- [ ] Keep dependency audit, pinned Actions, and Trusted Publishing.
-- [ ] Add a changelog and a release checklist.
-- [ ] Add Python 3.12 to the CI matrix and add Windows wheel/CLI smoke tests.
-- [ ] Verify version consistency between the tag, package, and docs.
-- [ ] Confirm the wheel contains only intended files and no local results.
+- [x] Add secret scanning to CI and verify redaction in logs/errors.
+- [x] Keep dependency audit, pinned Actions, and Trusted Publishing.
+- [x] Add a changelog and a release checklist.
+- [x] Add Python 3.12 to the CI matrix and add Windows wheel/CLI smoke tests.
+- [x] Verify version consistency between the tag, package, and docs.
+- [x] Confirm the wheel contains only intended files and no local results.
 
 Gate: a fresh install on Windows and Ubuntu runs `casetrace demo` and the
 offline eval/report path without a source checkout.

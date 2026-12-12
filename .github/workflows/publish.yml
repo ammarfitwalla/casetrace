@@ -40,10 +40,13 @@ jobs:
         run: |
           uv run ruff check .
           uv run mypy src
+          uv run python scripts/check_secrets.py
           uv run pytest
           uv run casetrace demo --json
       - name: Build distributions
         run: uv build
+      - name: Verify wheel contents
+        run: uv run python scripts/check_wheel.py
       - name: Publish with Trusted Publishing
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
