@@ -43,10 +43,14 @@ latency accounting, prompt hashes, and the limitations section are in
 [`docs/benchmarks.md`](benchmarks.md). Raw Who&When rows and trace-derived
 evidence are not redistributed.
 
-Read the results as a pipeline comparison with a specific free judge, not as a
-claim that CaseTrace is universally better than another method. Report negative
-or inconclusive findings as they are; do not tune prompts on the evaluation split
-after seeing scores.
+The primary P0 finding is inconclusive: `structure_first` has a small
+point-estimate agent-accuracy advantage on both Who&When v1 splits, but the 95%
+paired-bootstrap intervals cross zero. Exact-step and joint accuracy are
+essentially flat, and the controlled mixed suite slightly favors `all_at_once`
+within noise with a 0% false-alarm rate for both configs. Read the results as a
+pipeline comparison with a specific free judge, not as a claim that CaseTrace is
+universally better than another method. Do not tune prompts on the evaluation
+split after seeing scores.
 
 ## What 1.0 guarantees
 

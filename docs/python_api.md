@@ -506,8 +506,10 @@ taxonomy.
   hidden ground-truth metadata. Reports label `model=stub` rows as demo-only.
 - The bundled controlled suite is synthetic and zero-ambiguity. It exercises the
   pipeline and does not stand in for a public benchmark.
-- Who&When v1/Pro adapters and split tooling are available in v0.4.0, but no
-  published benchmark numbers are claimed.
+- Who&When v1/Pro adapters and split tooling are available in v0.5.0. The full
+  P0 Who&When v1 aggregate results are published in
+  [benchmarks.md](benchmarks.md); they are a free-judge replication, not a paper
+  reproduction.
 - Benchmark adapters normalize local JSON/JSONL exports; they do not bundle data
   and do not reproduce each framework's official evaluator. See
   [benchmarks.md](benchmarks.md).

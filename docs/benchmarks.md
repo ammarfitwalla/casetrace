@@ -4,10 +4,10 @@ CaseTrace includes the local adapters and baseline configs needed to run
 Who&When v1 and Who&When Pro comparisons. It does **not** ship benchmark data
 and does **not** claim published benchmark numbers.
 
-> **Status:** The comparison below is a 10-trace illustrative sample. The P0
-> full Who&When v1 runbook is included, but full-split numbers are not claimed
-> until the free NVIDIA NIM run is executed and reviewed. Do not present the
-> sample as a paper reproduction.
+> **Status:** The P0 full-split comparison is published below. It uses one free
+> NVIDIA NIM judge and is a replication, not a reproduction of the Who&When
+> paper. The earlier 10-trace sample is superseded. Do not present these results
+> as official benchmark numbers or as a paper rerun.
 
 Use real providers for actual results. The offline `stub` judge is deterministic
 and useful for pipeline smoke tests only; reports label `model=stub` rows as
@@ -290,60 +290,157 @@ uv run python scripts/benchmark_stats.py \
 The controlled suite is synthetic, so its false-alarm rate is a pipeline check,
 not a naturalistic estimate.
 
-## Sample comparison with the Who&When paper
+## P0 full-split results (free NVIDIA NIM)
 
-The table below is an **illustrative local run**, not a reproduction of the
-paper. It was recorded on 2026-12-08 with a 10-trace sample from each Who&When
-v1 split, lossless pruning, no reference answer shown to the judge, and one
-NVIDIA NIM judge call per trace (`nvidia/nemotron-3.5-super-vl-120b-a12b`,
-temperature 0.1). The originally requested `nvidia/nemotron-3-super-120b-a12b`
-was retired by NIM during this work.
+These are the complete P0 runs on the full Who&When v1 splits plus the
+controlled mixed suite. They are a free-judge replication, not a reproduction
+of the Who&When paper.
 
-Side-by-side (CaseTrace sample vs the paper's GPT-4o table, without ground truth):
+Setup:
 
-| Split | Metric | CaseTrace `all_at_once` | CaseTrace `structure_first` | Who&When All-at-Once | Who&When Step-by-Step | Who&When Binary Search |
-| --- | --- | --- | --- | --- | --- | --- |
-| Algorithm-Generated | Agent | 50.0% | 60.0% | 51.12% | 26.02% | 30.11% |
-| Algorithm-Generated | Exact step | 50.0% | 40.0% | 13.53% | 15.31% | 16.59% |
-| Hand-Crafted | Agent | 40.0% | 80.0% | 53.44% | 32.75% | 36.21% |
-| Hand-Crafted | Exact step | 10.0% | 30.0% | 3.51% | 8.77% | 6.90% |
+- Judge: `nvidia/nemotron-3.5-super-vl-120b-a12b`, one model for both configs.
+- Baseline: `all_at_once`; treatment: `structure_first`.
+- Pruning: lossless (no `--max-chars`).
+- Dataset revision: `59b9fcba1aaed7bbf206b5f4d3c68b8face2f49c`.
+- Benchmark commit: `3567b3a3fc3c95886cba94c03b403fd47c6d175c`.
+- Bootstrap: 10,000 paired percentile resamples, seed 42.
+- No ground truth or reference answer is shown to the judge.
+- Prompts are frozen. The manifest records their SHA-256 hashes; see
+  [Reproducibility](#reproducibility) below.
 
-Delta from the closest protocol (`all_at_once` vs All-at-Once), plus a generous
-comparison of `structure_first` against the best published method per metric:
+### Algorithm-Generated (n=126 paired traces)
 
-| Split | Metric | CaseTrace `all_at_once` | Paper All-at-Once | Δ | CaseTrace `structure_first` | Best paper | Paper | Δ |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Algorithm-Generated | Agent | 50.0% | 51.12% | -1.12 | 60.0% | All-at-Once | 51.12% | +8.88 |
-| Algorithm-Generated | Exact step | 50.0% | 13.53% | +36.47 | 40.0% | Binary Search | 16.59% | +23.41 |
-| Hand-Crafted | Agent | 40.0% | 53.44% | -13.44 | 80.0% | All-at-Once | 53.44% | +26.56 |
-| Hand-Crafted | Exact step | 10.0% | 3.51% | +6.49 | 30.0% | Step-by-Step | 8.77% | +21.23 |
+| Metric | `all_at_once` | `structure_first` | Δ (95% CI) |
+| --- | ---: | ---: | --- |
+| Agent accuracy | 37.3% | 42.9% | +5.6 pp (-1.6 to +12.7) |
+| Exact-step accuracy | 26.2% | 31.0% | +4.8 pp (-1.6 to +11.9) |
+| Within-1-step accuracy | 33.3% | 38.1% | +4.8 pp (-2.4 to +11.9) |
+| Joint accuracy | 26.2% | 31.0% | +4.8 pp (-1.6 to +11.9) |
+| Abstention rate | 13.5% | 4.0% | -9.5 pp (-15.9 to -4.0) |
+| Parse-failure run rate | 6.3% | 3.2% | -3.2 pp (-8.7 to +2.4) |
+| Mean judge input tokens | 3,942 | 3,967 | +25 (-228 to +350) |
+| Mean latency | 58.3 s | 45.4 s | -12.9 s (-28.8 to +6.3) |
+| Mean LLM calls | 1.06 | 1.03 | -0.03 (-0.09 to +0.02) |
+| Cost basis | free tier | free tier | $0.00 paid |
 
-CaseTrace-only diagnostics for the same runs:
+Total judge calls and parse failures: `all_at_once` 134 calls / 8 parse
+failures; `structure_first` 130 calls / 4 parse failures.
 
-| Split | Config | Within-1 | Joint | Abstain | Judge tok | p50 ms |
-| --- | --- | --- | --- | --- | --- | --- |
-| Algorithm-Generated | `all_at_once` | 60.0% | 50.0% | 10.0% | 3552 | 33028 |
-| Algorithm-Generated | `structure_first` | 40.0% | 40.0% | 0.0% | 3587 | 35255 |
-| Hand-Crafted | `all_at_once` | 20.0% | 10.0% | 20.0% | 22710 | 41042 |
-| Hand-Crafted | `structure_first` | 30.0% | 30.0% | 10.0% | 22745 | 56170 |
+### Hand-Crafted (n=58 paired traces)
 
-Caveats:
+| Metric | `all_at_once` | `structure_first` | Δ (95% CI) |
+| --- | ---: | ---: | --- |
+| Agent accuracy | 48.3% | 53.4% | +5.2 pp (-6.9 to +17.2) |
+| Exact-step accuracy | 29.3% | 31.0% | +1.7 pp (-5.2 to +8.6) |
+| Within-1-step accuracy | 32.8% | 32.8% | +0.0 pp (-8.6 to +8.6) |
+| Joint accuracy | 24.1% | 24.1% | +0.0 pp (-10.3 to +10.3) |
+| Abstention rate | 1.7% | 0.0% | -1.7 pp (-5.2 to +0.0) |
+| Parse-failure run rate | 12.1% | 3.4% | -8.6 pp (-17.2 to +0.0) |
+| Mean judge input tokens | 22,748 | 20,738 | -2,010 (-4,239 to -356) |
+| Mean latency | 75.51 s | 76.82 s | +1.30 s (-40.25 to +42.72) |
+| Mean LLM calls | 1.12 | 1.03 | -0.09 (-0.17 to +0.00) |
+| Cost basis | free tier | free tier | $0.00 paid |
 
-- The judge model differs from the paper's GPT-4o, and CaseTrace uses its own
-  judge prompt and JSON verdict contract rather than the Who&When prompts, so
-  this is a pipeline comparison, not a controlled model comparison.
-- The sample is the first 10 rows of each split, not a random sample; ten traces
-  per split produce wide confidence intervals (roughly ±30 percentage points at
-  95% for proportions near 50%).
-- The paper's agent metric uses substring matching; CaseTrace uses exact agent
-  equality. The two coincide on this sample but can differ elsewhere.
-- CaseTrace `all_at_once` is closest to Who&When All-at-Once. `structure_first`
-  has no direct paper analogue; compare it with the best paper column per
-  metric rather than a single row.
-- On these traces, lossless `structure_first` did not reduce judge tokens; the
-  context was about 1.0% larger on Algorithm-Generated and 0.2% larger on
-  Hand-Crafted relative to `all_at_once`. Any token reduction requires explicit
-  `--max-chars` lossy truncation.
+Total judge calls and parse failures: `all_at_once` 65
+calls / 7 parse failures; `structure_first`
+60 calls / 2 parse failures.
+
+### Controlled mixed suite (n=40 paired traces)
+
+| Metric | `all_at_once` | `structure_first` | Δ (95% CI) |
+| --- | ---: | ---: | --- |
+| Agent accuracy (fault traces) | 96.7% | 93.3% | -3.3 pp (-13.3 to +6.7) |
+| Exact-step accuracy (fault traces) | 96.7% | 93.3% | -3.3 pp (-13.3 to +6.7) |
+| Joint accuracy (all traces) | 97.5% | 95.0% | -2.5 pp (-10.0 to +5.0) |
+| False-alarm rate (clean traces) | 0.0% | 0.0% | +0.0 pp (0.0 to 0.0) |
+| Parse-failure run rate | 5.0% | 0.0% | -5.0 pp (-12.5 to +0.0) |
+| Mean judge input tokens | 411 | 426 | +15 (-15 to +35) |
+| Mean latency | 6.69 s | 6.17 s | -0.53 s (-2.66 to +1.68) |
+| Mean LLM calls | 1.05 | 1.00 | -0.05 (-0.12 to +0.00) |
+| Cost basis | free tier | free tier | $0.00 paid |
+
+Total judge calls and parse failures: `all_at_once` 42 calls / 2 parse
+failures; `structure_first` 40 calls / 0 parse failures.
+
+### What the results show
+
+- The primary accuracy comparison is **inconclusive**. `structure_first` has a
+  higher point estimate for agent accuracy on both Who&When v1 splits, but every
+  accuracy delta has a 95% interval that crosses zero.
+- Exact-step and joint accuracy are essentially flat. On Hand-Crafted, the
+  point estimates are within a few percentage points and the intervals are wide.
+- On the controlled suite, `all_at_once` is slightly ahead on point estimates,
+  but the differences are within noise. Both configs have a 0% false-alarm rate
+  on the ten clean controls.
+- `structure_first` does change behavior: it significantly reduces abstention on
+  Algorithm-Generated (13.5% to 4.0%). Point estimates for parse-failure run
+  rates are lower on both Who&When splits, and total parse failures fall from 8
+  to 4 (Algorithm-Generated) and 7 to 2 (Hand-Crafted), though the run-rate
+  intervals cross or touch zero. It also reduces mean judge input tokens on
+  Hand-Crafted by about 2.0k per trace, while Algorithm-Generated token changes
+  are not distinguishable from noise.
+- Latency is lower on Algorithm-Generated on average and essentially flat on
+  Hand-Crafted, with both intervals crossing zero. Mean LLM calls are slightly
+  lower for `structure_first` because it makes fewer corrective retries.
+- No result supports a claim that `structure_first` is uniformly better than
+  `all_at_once`, or that CaseTrace reproduces the paper. The honest P0 finding is
+  a small, non-significant agent-accuracy gain with a flatter exact-step result,
+  a large reduction in abstention, and fewer parse retries.
+
+### Limitations
+
+- This is a **free-judge replication**, not the paper's GPT-4o protocol.
+  CaseTrace uses its own judge prompt, JSON verdict contract, and exact agent /
+  step matching. Do not compare these numbers directly with the paper's table.
+- Who&When v1 has no clean rows in either split, so its naturalistic false-alarm
+  rate is not available. The controlled mixed suite is synthetic and is a
+  pipeline check only.
+- The Hand-Crafted split is small; its confidence intervals are wide. A single
+  trace can move a percentage by about 1.7 points.
+- One Hand-Crafted `structure_first` trace repeatedly returned empty content
+  under the default 8,192 output-token cap. A separate retry with a 16,384-token
+  budget succeeded and produced 14,904 output tokens. This is a
+  provider-recovery deviation for one trace, not a prompt change; all other P0
+  traces used the default cap. The final Hand-Crafted pair count is 58.
+- `parse_failures` counts corrective JSON retries. A run with many retries can
+  still produce a final verdict; parse-failure rates are reported alongside
+  accuracy so retry-heavy runs are visible.
+- Raw Who&When rows and trace-derived evidence stay local. Only aggregate
+  statistics, prompt hashes, and run-log checksums are published.
+
+### Reproducibility
+
+The P0 run used:
+
+- Git commit `3567b3a3fc3c95886cba94c03b403fd47c6d175c`.
+- Dataset revision `59b9fcba1aaed7bbf206b5f4d3c68b8face2f49c`.
+- Judge `nvidia/nemotron-3.5-super-vl-120b-a12b`.
+- Lossless pruning, no reference answer shown to the judge.
+- 10,000 paired bootstrap resamples, seed 42.
+
+Prompt SHA-256:
+
+| Prompt | SHA-256 |
+| --- | --- |
+| `all_at_once` | `06de3c1685219d29df1d7c32022b83499daa1650cac11e5a65adbdcdd6281e5c` |
+| `structure_first` | `2d78352c42fb7bb41ea7497eb5ab71a75b1fcc8a0fd50a5231d6e59f0d2c65ce` |
+| `structure_first_truncated` | `048cccde62a0ed35e53cc7f32fb52ac260deb2d22cbd5cd9a8555229053e48b0` |
+| `binary_search` | `3111a80e633ad3a2bad132e85a691cb2642b5538c618c26b242ebad9bb8231df` |
+| `step_by_step` | `d8546f4797311a4beea6fb087e688d047b221c909cf48e4fc05f401cd5e57659` |
+
+Run-log SHA-256:
+
+| Run log | SHA-256 |
+| --- | --- |
+| `algo_all_at_once.jsonl` | `6984d5519ad72b355d75f3f90821c1e98fab198e161cdfa8b6da98bc89b070f2` |
+| `algo_structure_first.jsonl` | `52d1039302f21ba215abca84437b74ac7d3c6d9dfdae41420b9464d38df73076` |
+| `hand_all_at_once.jsonl` | `7569fb15281da48e661e14fd48c5c9a7301d0e2f98bbf5856bef22ff599704f2` |
+| `hand_structure_first.jsonl` | `bf2b436a637072f2188bca031ace26905f063d2885d7b76c9bf23abc08cf196a` |
+| `controlled_all_at_once.jsonl` | `d7cf4b5d7756928d59458234ac7709f0493ec2254c4169f359e7966d93e5f30a` |
+| `controlled_structure_first.jsonl` | `48a032f4ecdf8e9017e6bfa7b95cf8173e30a6dd67bb55da76469b125729661f` |
+
+The raw logs are not redistributed. The checksums are for local verification if
+you reproduce the runs with the frozen prompts and the same dataset revision.
 
 ## Python API
 
@@ -388,10 +485,9 @@ the live smoke stays manual.
 
 ## Limitations
 
-- No full-split benchmark numbers are claimed in this branch yet. The sample
-  comparison above is a 10-trace local run and is not a reproduction of the
-  Who&When paper. The P0 runbook produces a free-judge replication only; paper
-  numbers remain external reference points.
+- The P0 comparison above is a free-judge replication, not a reproduction of
+  the Who&When paper. It uses CaseTrace's prompts and exact agent/step
+  matching; paper numbers remain external reference points.
 - The P0 benchmark has $0 paid API spend. It uses a free NVIDIA NIM endpoint, so
   availability, rate limits, and model retirement are outside CaseTrace's
   control. Record `cost_basis=free_tier` rather than presenting the run as a

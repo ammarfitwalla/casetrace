@@ -203,7 +203,7 @@ def test_demo_json_has_graph_and_verdict() -> None:
 def test_version() -> None:
     result = runner.invoke(app, ["version"])
     assert result.exit_code == 0
-    assert "casetrace 0.4.0" in result.output
+    assert "casetrace 0.5.0" in result.output
 
 
 def test_unknown_provider_errors() -> None:

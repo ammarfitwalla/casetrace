@@ -59,7 +59,7 @@ def test_curated_namespace_is_exported() -> None:
     assert expected <= set(casetrace.__all__)
     for name in expected:
         assert hasattr(casetrace, name)
-    assert casetrace.__version__ == "0.4.0"
+    assert casetrace.__version__ == "0.5.0"
 
 
 def test_attribute_from_path_is_in_memory() -> None:

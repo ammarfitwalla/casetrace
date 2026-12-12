@@ -97,14 +97,14 @@ unattended benchmark runtime.
 
 ### M0: Finish P0 and ship `v0.5.0`
 
-- [ ] Complete `algo_all_at_once`, `algo_structure_first`,
+- [x] Complete `algo_all_at_once`, `algo_structure_first`,
       `hand_all_at_once`, `hand_structure_first`,
       `controlled_all_at_once`, and `controlled_structure_first`.
-- [ ] Verify all six logs are complete and paired; investigate missing rows
+- [x] Verify all six logs are complete and paired; investigate missing rows
       and parse failures.
-- [ ] Run `scripts/benchmark_stats.py` with 10,000 bootstrap iterations,
+- [x] Run `scripts/benchmark_stats.py` with 10,000 bootstrap iterations,
       JSON/Markdown outputs, manifest, prompt hashes, and dataset revision.
-- [ ] Publish aggregate-only results with confidence intervals, token/latency/
+- [x] Publish aggregate-only results with confidence intervals, token/latency/
       call/cost data, negative findings, and free-judge limitations.
 - [ ] Bump to `0.5.0`, run the release gate, merge, tag, and publish.
 
@@ -184,10 +184,10 @@ Estimate: 1 day.
 - [x] Rewrite the quickstart around embedding CaseTrace in an application.
 - [x] Document the stable API, adapters, providers, errors, and cost fields.
 - [x] Add a CI recipe and a "debug a failing agent" walkthrough.
-- [ ] Publish benchmark results with honest limitations and negative findings.
+- [x] Publish benchmark results with honest limitations and negative findings.
 - [x] Add a troubleshooting section for keys, rate limits, and parse failures.
 - [ ] Run the complete release gate from a clean environment.
-- [ ] Write release notes that state what 1.0 does and does not guarantee.
+- [x] Write release notes that state what 1.0 does and does not guarantee.
 
 Gate: a new developer can go from install to a verdict in under ten minutes
 using only the README and examples.

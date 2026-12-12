@@ -11,12 +11,12 @@ trace, builds a deterministic handoff/tool graph, and asks a structured judge:
 It can also return **NO_FAULT** for healthy runs or **ABSTAIN** when evidence is
 insufficient. Context handling is lossless by default; truncation is explicit.
 
-> **Status: v0.4.0 is published on PyPI.** This release adds Who&When adapters,
-> four attribution configs, split-manifest tooling, strict reference checks,
-> pruning-aware run logs, and the documented Python API. The project does not
-> claim official benchmark numbers; see the
+> **Status: v0.5.0 is published on PyPI.** This release adds the full P0
+> free-NVIDIA Who&When v1 comparison, per-trace failure sidecars, the frozen
+> developer API, OpenAI-style chat ingestion, and hardened real providers. The
+> P0 results are a free-judge replication, not a paper reproduction; see the
 > [benchmark documentation](https://github.com/ammarfitwalla/casetrace/blob/main/docs/benchmarks.md)
-> for reproduction details and a clearly labelled illustrative sample.
+> for aggregate results, confidence intervals, and limitations.
 
 **Docs:** [project overview](https://github.com/ammarfitwalla/casetrace/blob/main/project_overview.md)
 · [Python API](https://github.com/ammarfitwalla/casetrace/blob/main/docs/python_api.md)
@@ -282,12 +282,17 @@ Supported configs: `structure_first`, `all_at_once`, `binary_search`,
 `whowhen_v1_algo`, `whowhen_v1_handcrafted`, `whowhen_pro_text`.
 
 For dataset downloads, label mapping, split freezing, the P0 free-NVIDIA runbook,
-paired bootstrap statistics, and the labelled 10-trace-per-split CaseTrace vs
-Who&When comparison, see the
+paired bootstrap statistics, and the full aggregate results, see the
 [benchmark documentation](https://github.com/ammarfitwalla/casetrace/blob/main/docs/benchmarks.md).
 The P0 source checkout also includes `scripts/benchmark_stats.py` for paired
-confidence intervals and a prompt/checksum manifest. Do not report `stub` runs as
-benchmark results.
+confidence intervals and a prompt/checksum manifest.
+
+The P0 comparison is deliberately reported as a negative/inconclusive result:
+`structure_first` has a small point-estimate advantage in agent accuracy on both
+Who&When v1 splits, but the 95% paired-bootstrap intervals cross zero, and
+exact-step/joint accuracy is essentially flat. The controlled suite slightly
+favors `all_at_once` within noise, with a 0% false-alarm rate for both configs.
+Do not report `stub` runs as benchmark results.
 
 ## How it works
 
@@ -388,9 +393,11 @@ it is not a public benchmark.
   on it are not evidence of attribution quality.
 - Token counts are estimates (~4 characters/token) unless the `[tokens]` extra
   is installed.
-- No official benchmark numbers are claimed. The Who&When comparison in the
-  benchmark docs is a small illustrative sample, not a controlled paper rerun.
-  The P0 free-NVIDIA runbook is a judge replication, not a paper reproduction.
+- The P0 Who&When comparison is a free-NVIDIA-judge replication, not a
+  controlled paper rerun. It uses CaseTrace's prompts and exact agent/step
+  matching, so do not compare its numbers directly with the paper's table.
+  Aggregate results are published; raw rows and trace-derived evidence stay
+  local.
 - The free NVIDIA NIM judge may be rate-limited or retired at any time; P0 is run
   with $0 paid API spend and reports `cost_basis=free_tier`.
 - Who&When v1 declares no dataset license, so publish aggregate statistics only;
