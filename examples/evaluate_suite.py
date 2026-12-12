@@ -24,7 +24,8 @@ def main() -> None:
     print(
         f"evaluated {evaluation.outcome.processed} traces: "
         f"wrote {evaluation.outcome.written}, "
-        f"skipped {evaluation.outcome.skipped}"
+        f"skipped {evaluation.outcome.skipped}, "
+        f"failed {evaluation.outcome.failed}"
     )
     print(
         f"runs {summary.runs} (fault {summary.fault_runs}, "

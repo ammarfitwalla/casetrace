@@ -35,6 +35,7 @@ from .graph import (
     step_tokens,
     validate_references,
 )
+from .pricing import estimate_cost_usd
 from .providers.base import ProviderError
 from .report import GroupSummary, load_run_logs, summarize
 from .schemas import ConfigName, RunLog, Step, Trajectory, VerdictType
@@ -171,7 +172,10 @@ def analyze(
     ] = "structure_first",
     provider: Annotated[
         str,
-        typer.Option("--provider", help="stub | gemini | openai | nvidia | anthropic"),
+        typer.Option(
+            "--provider",
+            help="stub | gemini | openai | nvidia | anthropic | ollama",
+        ),
     ] = "stub",
     model: Annotated[
         str | None,
@@ -269,7 +273,10 @@ def eval_command(
     ] = "structure_first",
     provider: Annotated[
         str,
-        typer.Option("--provider", help="stub | gemini | openai | nvidia | anthropic"),
+        typer.Option(
+            "--provider",
+            help="stub | gemini | openai | nvidia | anthropic | ollama",
+        ),
     ] = "stub",
     model: Annotated[
         str | None,
@@ -309,6 +316,16 @@ def eval_command(
         typer.Option(
             "--strict-references",
             help="Fail before writing any logs on invalid references",
+        ),
+    ] = False,
+    continue_on_error: Annotated[
+        bool,
+        typer.Option(
+            "--continue-on-error",
+            help=(
+                "Skip traces that exhaust provider retries; record them in "
+                "<out>.failures.jsonl and keep going"
+            ),
         ),
     ] = False,
     as_json: Annotated[
@@ -357,6 +374,7 @@ def eval_command(
             progress=None if as_json else _print_eval_progress,
             max_chars=max_chars,
             strict_references=strict_references,
+            continue_on_error=continue_on_error,
         )
     except (AttributionError, ProviderError, ValueError) as exc:
         _fail(str(exc))
@@ -382,6 +400,15 @@ def eval_command(
             "processed": evaluation.outcome.processed,
             "skipped": evaluation.outcome.skipped,
             "written": evaluation.outcome.written,
+            "failed": evaluation.outcome.failed,
+            "failures": [
+                failure.to_dict() for failure in evaluation.outcome.failures
+            ],
+            "failures_path": (
+                str(evaluation.outcome.failures_path)
+                if evaluation.outcome.failures_path is not None
+                else None
+            ),
             "out": str(out),
             "pruning": {"max_chars": evaluation.max_chars},
             "reference_issues": [
@@ -399,8 +426,14 @@ def eval_command(
     console.print(
         f"evaluated {evaluation.outcome.processed} traces for "
         f"{display_dataset}: wrote {evaluation.outcome.written}, "
-        f"skipped {evaluation.outcome.skipped} -> {out}"
+        f"skipped {evaluation.outcome.skipped}, "
+        f"failed {evaluation.outcome.failed} -> {out}"
     )
+    if evaluation.outcome.failed:
+        err_console.print(
+            f"[yellow]warning:[/] {evaluation.outcome.failed} trace(s) exhausted "
+            f"provider retries; see {evaluation.outcome.failures_path}"
+        )
     if overall is not None:
         _print_eval_summary(overall)
 
@@ -531,6 +564,11 @@ def _emit_attribution(
         console.print(f"wrote run log to {out}")
 
     if as_json:
+        cost = estimate_cost_usd(
+            attribution.model,
+            attribution.result.input_tokens,
+            attribution.result.output_tokens,
+        )
         payload: dict[str, object] = {
             "trace_id": attribution.trajectory.id,
             "config": attribution.config.value,
@@ -541,6 +579,9 @@ def _emit_attribution(
                 "llm_calls": attribution.result.llm_calls,
                 "input_tokens": attribution.result.input_tokens,
                 "output_tokens": attribution.result.output_tokens,
+                "parse_failures": attribution.result.parse_failures,
+                "cost_usd": cost.usd,
+                "cost_basis": cost.basis,
                 "latency_ms": attribution.result.latency_ms,
             },
             "pruning": {
@@ -686,7 +727,9 @@ def _print_eval_summary(summary: GroupSummary) -> None:
         f"mode F1 {_fmt_pct(summary.error_mode_macro_f1)} | "
         f"joint {_fmt_pct(summary.joint_accuracy)} | "
         f"false alarm {_fmt_pct(summary.false_alarm_rate)} | "
-        f"abstain {_fmt_pct(summary.abstention_rate)}"
+        f"abstain {_fmt_pct(summary.abstention_rate)} | "
+        f"parse fail {summary.parse_failures} | "
+        f"cost {_fmt_cost(summary)}"
     )
     if summary.model == "stub":
         console.print(
@@ -699,6 +742,16 @@ def _fmt_pct(value: float | None) -> str:
     if value is None:
         return "n/a"
     return f"{100.0 * value:.1f}%"
+
+
+def _fmt_cost(summary: GroupSummary) -> str:
+    if summary.cost_basis == "unknown":
+        return "n/a"
+    if summary.cost_basis == "mixed":
+        return f"${summary.total_cost_usd:.4f}*"
+    if summary.cost_basis == "not_applicable":
+        return "-"
+    return f"${summary.total_cost_usd:.4f}"
 
 
 def _kind_label(step: Step) -> str:
@@ -733,7 +786,8 @@ def _print_result(result: AttributionResult) -> None:
     console.print(
         f"context tokens: {result.pruned_tokens} "
         f"(saved {result.saved_tokens}, {result.reduction_pct:.1f}%) | "
-        f"llm calls: {result.llm_calls} | {result.latency_ms} ms"
+        f"llm calls: {result.llm_calls} | "
+        f"parse failures: {result.parse_failures} | {result.latency_ms} ms"
     )
 
 

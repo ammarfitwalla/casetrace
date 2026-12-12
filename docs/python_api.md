@@ -11,7 +11,8 @@ from casetrace import attribute, build_report, evaluate
 The names exported from the top-level `casetrace` package are the documented
 surface. Submodules such as `casetrace.graph`, `casetrace.report`, and
 `casetrace.providers` remain available for advanced use, but they may evolve
-faster.
+faster. The 1.0 freeze, deprecation policy, error taxonomy, and run-log
+compatibility rules are in [`docs/api_stability.md`](api_stability.md).
 
 ## Requirements
 
@@ -41,6 +42,65 @@ The CLI-only label `"generic_jsonl"` is not a named dataset in the API; pass
 the actual JSON/JSONL path as the source instead. Benchmark data is not bundled;
 point `data=` at a local JSON/JSONL export or a directory of per-trace JSON
 files.
+
+### OpenAI-style chat transcripts
+
+If your agent already logs chat messages, normalize them with
+`parse_openai_messages` or `load_openai_messages`:
+
+```python
+from casetrace import attribute, parse_openai_messages
+
+trace = parse_openai_messages(
+    [
+        {"role": "system", "content": "You fetch prices and verify totals."},
+        {"role": "user", "content": "What is the total for 3 units?"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {
+                        "name": "http_get",
+                        "arguments": '{"url": "https://api.example.com/price"}',
+                    },
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "name": "http_get",
+            "content": '{"unit_price": 120}',
+        },
+        {"role": "assistant", "content": "The total is 300."},
+        # Optional fields your logger can add; the OpenAI API does not send them.
+        # "status": "error",
+        # "error_type": "arithmetic_error",
+    ],
+    id="support-agent-001",
+    dataset="my_agent",
+)
+
+result = attribute(trace)
+```
+
+`attribute("chat.json")` also auto-detects a JSON object with a `messages` list
+and no `steps`. `load_openai_messages` accepts a wrapper object (`messages`,
+optional `id`/`dataset`/`final_output`) or a raw JSON array of messages.
+Assistant tool calls become `tool_call` steps, tool results become
+`tool_result` steps with a reference to the requesting assistant, and the
+original tool-call object stays in step metadata. Optional `status` and
+`error_type` fields on a message are copied to the step, which lets the offline
+`stub` judge demonstrate a fault; real logs usually omit them. See
+[`examples/openai_chat.py`](../examples/openai_chat.py).
+
+An adapter is any callable that returns a validated `Trajectory`; the
+`TraceAdapter` protocol documents that shape. There is no registration step:
+normalize with your function, then call `attribute` or `evaluate`. Custom
+adapters never need to patch CaseTrace.
 
 ## `attribute`
 
@@ -81,7 +141,9 @@ Key behavior:
   judge once per step. See [`docs/benchmarks.md`](benchmarks.md) for the
   baseline definitions.
 - `provider="stub"` is deterministic and offline. Real providers (`"gemini"`,
-  `"openai"`, `"nvidia"`, `"anthropic"`) are experimental.
+  `"openai"`, `"nvidia"`, `"anthropic"`, `"ollama"`) are experimental.
+  `"ollama"` uses the local OpenAI-compatible endpoint at
+  `OLLAMA_BASE_URL` (default `http://localhost:11434/v1`).
 - Passing `out="path/to/runs.jsonl"` appends one protocol-shaped run log and
   exposes it as `attribution.run_log`. Without `out`, nothing is written.
 - `model=` only changes the model label recorded in the run log. For a real
@@ -134,6 +196,9 @@ def evaluate(
     resume: bool = True,
     overwrite: bool = False,
     progress: ProgressCallback | None = None,
+    max_chars: int | None = None,
+    strict_references: bool = False,
+    continue_on_error: bool = False,
 ) -> Evaluation: ...
 ```
 
@@ -211,11 +276,21 @@ Key behavior:
   ordered ID manifest (see `load_split_ids` / `scripts/freeze_splits.py`).
 - `limit=N` selects only the first `N` trajectories after split filtering. It
   must be positive.
+- `max_chars=N` opts into lossy truncation and is only accepted with
+  `structure_first`. Omit it for lossless runs.
+- `strict_references=True` validates every selected trace before any judge call
+  and raises `ReferenceValidationError` on dangling, self, or forward references.
+- `continue_on_error=True` skips a trace whose provider retries are exhausted,
+  writes it to `<out>.failures.jsonl`, and keeps evaluating. The main run log
+  stays clean, so a later resumed run retries the trace. Configuration errors
+  still raise immediately.
 - `progress` is called as
   `(position, total, trajectory, result_or_none)`. `result` is `None` for a
   skipped run.
 - `outcome.processed` counts every selected trace, including skipped ones;
-  `outcome.written` counts logs produced or appended by this call.
+  `outcome.written` counts logs produced or appended by this call;
+  `outcome.failed` counts retry-exhausted traces skipped with
+  `continue_on_error=True`.
 
 ### The `Evaluation` result
 
@@ -225,7 +300,7 @@ Key behavior:
 | `.config` | The resolved `ConfigName`. |
 | `.model` | The model label used in run logs. |
 | `.out` | The output path, or `None`. |
-| `.outcome` | `processed`, `skipped`, `written`, and the logs generated by this call. |
+| `.outcome` | `processed`, `skipped`, `written`, `failed`, failures, and the logs generated by this call. |
 | `.run_logs` | All logs for the selected run IDs and model, including resumed logs. |
 | `.summary` | The first overall `GroupSummary`, or `None`. |
 | `.overall` | All overall summaries (usually one). |
@@ -233,8 +308,15 @@ Key behavior:
 | `.markdown()` | The same Markdown report as `casetrace report`. |
 | `.to_dict()` / `.to_json()` | JSON-ready summaries and counters. |
 
-`GroupSummary` includes accuracy, false-alarm, abstention, latency, token, and
-cost fields. See `casetrace.report.GroupSummary`.
+`GroupSummary` includes accuracy, false-alarm, abstention, latency, token, parse
+failure, and cost fields, including a `cost_basis`. `cost_basis=unknown` means
+no list price is configured; the summary does not pretend the run was free. See
+`casetrace.report.GroupSummary`.
+
+Run logs also include `trace_id`, `systems_cost.parse_failures`, and
+`systems_cost.cost_basis`. The P0 source checkout adds
+`scripts/benchmark_stats.py` for paired bootstrap intervals and a reproducibility
+manifest with prompt hashes.
 
 ## `build_report`
 
@@ -263,7 +345,51 @@ The function raises `ValueError` when no run logs are found.
 
 ## Building a trace in code
 
-The public schema classes are re-exported:
+### `TraceBuilder`
+
+`TraceBuilder` assigns step indices in insertion order and validates the same
+schema as everything else. Each `add` returns the builder, so calls can be
+chained:
+
+```python
+from casetrace import TraceBuilder, attribute
+
+trace = (
+    TraceBuilder(id="example-001", dataset="my_agent")
+    .add("planner", kind="plan", content="Fetch the price, then verify it.")
+    .add(
+        "tool_executor",
+        kind="tool_call",
+        tool_name="http_get",
+        tool_input={"url": "https://api.example.com/price"},
+    )
+    .add(
+        "tool_executor",
+        kind="tool_result",
+        tool_name="http_get",
+        tool_output='{"unit_price": 120}',
+        references=[1],
+    )
+    .add(
+        "verifier",
+        kind="verify",
+        content="Verified the total.",
+        references=[2],
+        status="error",
+        error_type="arithmetic_error",
+    )
+    .build()
+)
+
+result = attribute(trace)
+```
+
+Pass `metadata=` to the builder when you want to attach scoring ground truth.
+The real judge never receives `metadata.ground_truth`.
+
+### Schema classes
+
+The public schema classes are also re-exported:
 
 ```python
 from casetrace import Step, StepKind, StepStatus, Trajectory
@@ -343,23 +469,36 @@ result = attribute("examples/sample_clean_trace.jsonl", provider=StaticProvider(
 ```
 
 `Completion` carries `text` plus optional `input_tokens` and `output_tokens`.
-The judge extracts the first JSON object from `text` and validates it.
+The judge extracts the first JSON object from `text` and validates it. Built-in
+providers retry rate limits and transient failures with bounded backoff, and
+CaseTrace makes up to `CASETRACE_PARSE_RETRIES` corrective requests when a
+response is not valid JSON. If retries are exhausted, the default fallback is
+`ABSTAIN`; the failure is counted in `parse_failures`.
 
 ## Errors
 
 | Exception | Raised when |
 | --- | --- |
 | `AdapterError` (a `ValueError`) | A trace or dataset file cannot be read or validated. |
-| `ProviderError` (a `RuntimeError`) | A provider is unknown, a key is missing, or an optional SDK is not installed. |
-| `AttributionError` (a `RuntimeError`) | A real judge response cannot be parsed into a `Verdict`. |
+| `ReferenceValidationError` (a `ValueError`) | `strict_references=True` and a trace has a dangling, self, or forward reference. |
+| `ProviderError` (a `RuntimeError`) | A provider is unknown, a key is missing, an optional SDK is not installed, or a non-retryable request fails. |
+| `RetryExhaustedError` (a `ProviderError`) | A retryable provider response outlasted the configured attempts. Batch runs can skip it with `continue_on_error=True`. |
+| `AttributionError` (a `RuntimeError`) | A judge response still cannot be parsed after corrective retries when fallback is disabled. |
 | `ValueError` | A config name is unsupported, the dataset is empty, `limit` is not positive, or a report has no logs. |
 | `TypeError` | A source is not a supported Python type, or a dataset sequence contains a non-`Trajectory`. |
 
+The default parse-exhaustion path does not raise: it returns `ABSTAIN`, counts
+`parse_failures`, and lets the report show the abstention. An unavailable price
+does not raise either; `cost_basis` is `unknown` and reports show `n/a`.
+
 The CLI catches these and exits with code 2. Library callers should catch them
-directly.
+directly. See [`docs/api_stability.md`](api_stability.md) for the stable error
+taxonomy.
 
 ## Determinism and limits
 
+- The API is synchronous in 1.0. Async clients and concurrency controls are a
+  `1.x` follow-up.
 - The graph, pruning, and `stub` judge are deterministic.
 - Token counts are estimates (~4 characters/token) unless the optional
   `casetrace[tokens]` extra is installed.
@@ -367,8 +506,10 @@ directly.
   hidden ground-truth metadata. Reports label `model=stub` rows as demo-only.
 - The bundled controlled suite is synthetic and zero-ambiguity. It exercises the
   pipeline and does not stand in for a public benchmark.
-- Who&When v1/Pro adapters and split tooling are available in v0.4.0, but no
-  published benchmark numbers are claimed.
+- Who&When v1/Pro adapters and split tooling are available in v0.5.0. The full
+  P0 Who&When v1 aggregate results are published in
+  [benchmarks.md](benchmarks.md); they are a free-judge replication, not a paper
+  reproduction.
 - Benchmark adapters normalize local JSON/JSONL exports; they do not bundle data
   and do not reproduce each framework's official evaluator. See
   [benchmarks.md](benchmarks.md).

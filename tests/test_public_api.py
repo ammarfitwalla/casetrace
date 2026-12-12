@@ -35,6 +35,7 @@ def test_curated_namespace_is_exported() -> None:
         "ProviderError",
         "ReferenceIssue",
         "ReferenceValidationError",
+        "RetryExhaustedError",
         "Trajectory",
         "Verdict",
         "VerdictType",
@@ -58,7 +59,7 @@ def test_curated_namespace_is_exported() -> None:
     assert expected <= set(casetrace.__all__)
     for name in expected:
         assert hasattr(casetrace, name)
-    assert casetrace.__version__ == "0.4.0"
+    assert casetrace.__version__ == "0.5.0"
 
 
 def test_attribute_from_path_is_in_memory() -> None:
@@ -84,6 +85,9 @@ def test_attribute_from_path_is_in_memory() -> None:
     assert payload["graph"]["edges"]
     assert payload["pruning"]["max_chars"] is None
     assert payload["reference_issues"] == []
+    assert payload["systems_cost"]["parse_failures"] == 0
+    assert payload["systems_cost"]["cost_basis"] == "not_applicable"
+    assert payload["systems_cost"]["cost_usd"] == 0.0
     assert "run_log" not in payload
     assert json.loads(attribution.to_json()) == payload
 

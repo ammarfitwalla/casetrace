@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .attributor import AttributionResult
 from .metrics import score_verdict, token_bucket
+from .pricing import estimate_cost_usd
 from .schemas import (
     ConfigName,
     GroundTruth,
@@ -42,8 +43,10 @@ def build_run_log(
         max_chars=result.max_chars if lossy else None,
         truncated_steps=len(result.truncated_steps),
     )
+    cost = estimate_cost_usd(model, result.input_tokens, result.output_tokens)
     return RunLog(
         run_id=run_id or f"{trajectory.id}:{config.value}",
+        trace_id=trajectory.id,
         dataset=trajectory.dataset,
         config=config,
         model=model,
@@ -58,7 +61,9 @@ def build_run_log(
             llm_calls=result.llm_calls,
             judge_input_tokens=result.input_tokens,
             judge_output_tokens=result.output_tokens,
-            cost_usd=0.0,
+            cost_usd=cost.usd,
+            cost_basis=cost.basis,
+            parse_failures=result.parse_failures,
             latency_ms=result.latency_ms,
         ),
     )

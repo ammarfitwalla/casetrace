@@ -2,11 +2,22 @@ import json
 from pathlib import Path
 from typing import cast
 
+import pytest
 from typer.testing import CliRunner
 
 from casetrace.cli import app
-from casetrace.report import load_run_logs, summarize
-from casetrace.schemas import ConfigName, RunLog, Verdict, VerdictType
+from casetrace.eval import run_evaluation
+from casetrace.providers.base import Completion, RetryExhaustedError
+from casetrace.report import build_report_markdown, load_run_logs, summarize
+from casetrace.schemas import (
+    ConfigName,
+    RunLog,
+    Step,
+    SystemsCost,
+    Trajectory,
+    Verdict,
+    VerdictType,
+)
 
 runner = CliRunner()
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -39,6 +50,9 @@ def test_eval_writes_and_resumes(tmp_path: Path) -> None:
     assert first["processed"] == 40
     assert first["written"] == 40
     assert first["skipped"] == 0
+    assert first["failed"] == 0
+    assert first["failures"] == []
+    assert first["failures_path"] is None
     summary = first["summary"]
     assert isinstance(summary, dict)
     assert summary["runs"] == 40
@@ -63,6 +77,107 @@ def test_eval_limit_and_overwrite(tmp_path: Path) -> None:
     second = _run_eval(out, "--limit", "3", "--overwrite")
     assert second["written"] == 3
     assert len(out.read_text(encoding="utf-8").strip().splitlines()) == 3
+
+
+class _FlakyProvider:
+    name = "flaky"
+    model = "flaky-v1"
+
+    def __init__(self, *, fail_first: bool = True) -> None:
+        self.fail_first = fail_first
+        self.calls = 0
+
+    def complete(self, *, system: str, user: str) -> Completion:
+        self.calls += 1
+        if self.fail_first and self.calls == 1:
+            raise RetryExhaustedError("NVIDIA NIM returned empty content")
+        return Completion(text='{"verdict":"NO_FAULT","evidence":"clean"}')
+
+
+def _two_traces() -> list[Trajectory]:
+    return [
+        Trajectory(id=f"trace-{index}", steps=[Step(index=0, agent="planner")])
+        for index in range(2)
+    ]
+
+
+def test_run_evaluation_continues_after_retry_exhaustion(tmp_path: Path) -> None:
+    out = tmp_path / "runs.jsonl"
+
+    outcome = run_evaluation(
+        _two_traces(),
+        config=ConfigName.ALL_AT_ONCE,
+        provider=_FlakyProvider(),
+        model="flaky-v1",
+        out=out,
+        continue_on_error=True,
+    )
+
+    assert outcome.processed == 2
+    assert outcome.written == 1
+    assert outcome.failed == 1
+    assert outcome.skipped == 0
+    assert len(outcome.failures) == 1
+    failure = outcome.failures[0]
+    assert failure.trace_id == "trace-0"
+    assert failure.run_id == "trace-0:all_at_once"
+    assert failure.config is ConfigName.ALL_AT_ONCE
+    assert "empty content" in failure.error
+
+    assert len(out.read_text(encoding="utf-8").strip().splitlines()) == 1
+    failures_path = tmp_path / "runs.failures.jsonl"
+    assert outcome.failures_path == failures_path
+    payload = json.loads(failures_path.read_text(encoding="utf-8").strip())
+    assert payload["trace_id"] == "trace-0"
+    assert payload["config"] == "all_at_once"
+    assert payload["dataset"] == "generic_jsonl"
+
+
+def test_run_evaluation_raises_retry_exhaustion_by_default(tmp_path: Path) -> None:
+    out = tmp_path / "runs.jsonl"
+
+    with pytest.raises(RetryExhaustedError, match="empty content"):
+        run_evaluation(
+            _two_traces(),
+            config=ConfigName.ALL_AT_ONCE,
+            provider=_FlakyProvider(),
+            model="flaky-v1",
+            out=out,
+        )
+
+    assert not out.exists()
+
+
+def test_run_evaluation_resume_retries_failed_trace(tmp_path: Path) -> None:
+    out = tmp_path / "runs.jsonl"
+    traces = _two_traces()
+
+    first = run_evaluation(
+        traces,
+        config=ConfigName.ALL_AT_ONCE,
+        provider=_FlakyProvider(),
+        model="flaky-v1",
+        out=out,
+        continue_on_error=True,
+    )
+    assert first.failed == 1
+    assert first.written == 1
+
+    second = run_evaluation(
+        traces,
+        config=ConfigName.ALL_AT_ONCE,
+        provider=_FlakyProvider(fail_first=False),
+        model="flaky-v1",
+        out=out,
+        continue_on_error=True,
+    )
+
+    assert second.processed == 2
+    assert second.skipped == 1
+    assert second.written == 1
+    assert second.failed == 0
+    assert len(out.read_text(encoding="utf-8").strip().splitlines()) == 2
+    assert len((tmp_path / "runs.failures.jsonl").read_text().splitlines()) == 1
 
 
 def test_eval_generic_jsonl(tmp_path: Path) -> None:
@@ -323,3 +438,34 @@ def test_report_keeps_same_run_id_across_datasets(tmp_path: Path) -> None:
         "whowhen_v1_algo",
         "whowhen_v1_handcrafted",
     }
+
+
+def test_report_marks_unknown_cost_and_counts_parse_failures() -> None:
+    run_log = RunLog(
+        run_id="cost:all_at_once",
+        trace_id="cost",
+        dataset="demo",
+        config=ConfigName.ALL_AT_ONCE,
+        model="unpriced-model",
+        prediction=Verdict(
+            verdict=VerdictType.FAULT,
+            agent="planner",
+            step=0,
+            error_mode="bad_plan_routing",
+        ),
+        systems_cost=SystemsCost(
+            llm_calls=1,
+            cost_usd=0.0,
+            cost_basis="unknown",
+            parse_failures=2,
+        ),
+    )
+
+    summary = summarize([run_log])[0]
+    markdown = build_report_markdown([run_log])
+
+    assert summary.cost_basis == "unknown"
+    assert summary.parse_failures == 2
+    assert "parse fail" in markdown
+    assert "n/a" in markdown
+    assert "Cost basis" in markdown

@@ -5,12 +5,15 @@ from __future__ import annotations
 from .adapters import (
     BENCHMARK_DATASETS,
     AdapterError,
+    TraceAdapter,
     load_controlled_suite,
     load_named_dataset,
+    load_openai_messages,
     load_trajectories,
     load_trajectory,
     load_whowhen_pro,
     load_whowhen_v1,
+    parse_openai_messages,
     parse_trajectory,
     parse_whowhen_pro,
     parse_whowhen_v1,
@@ -33,6 +36,7 @@ from .baselines import (
     BinarySearchJudge,
     StepByStepJudge,
 )
+from .build import TraceBuilder
 from .graph import (
     DependencyGraph,
     GraphEdge,
@@ -52,6 +56,7 @@ from .providers import (
     Completion,
     Provider,
     ProviderError,
+    RetryExhaustedError,
     create_provider,
 )
 from .report import GroupSummary, load_run_logs, summarize
@@ -78,7 +83,7 @@ from .splits import (
     write_split_manifest,
 )
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 __all__ = [
     "AdapterError",
@@ -102,6 +107,7 @@ __all__ = [
     "PruningMode",
     "Provider",
     "ProviderError",
+    "RetryExhaustedError",
     "ReferenceIssue",
     "ReferenceValidationError",
     "RunLog",
@@ -112,6 +118,8 @@ __all__ = [
     "StepStatus",
     "StructureFirstAttributor",
     "SystemsCost",
+    "TraceAdapter",
+    "TraceBuilder",
     "Trajectory",
     "Verdict",
     "VerdictType",
@@ -125,6 +133,7 @@ __all__ = [
     "filter_by_ids",
     "load_controlled_suite",
     "load_named_dataset",
+    "load_openai_messages",
     "load_run_logs",
     "load_split_ids",
     "load_trajectories",
@@ -132,6 +141,7 @@ __all__ = [
     "load_whowhen_pro",
     "load_whowhen_v1",
     "macro_f1",
+    "parse_openai_messages",
     "parse_trajectory",
     "parse_verdict",
     "parse_whowhen_pro",

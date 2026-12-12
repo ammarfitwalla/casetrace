@@ -170,6 +170,9 @@ gemini = [
 nvidia = [
     { name = "openai" },
 ]
+ollama = [
+    { name = "openai" },
+]
 openai = [
     { name = "openai" },
 ]
@@ -190,13 +193,14 @@ requires-dist = [
     { name = "anthropic", marker = "extra == 'anthropic'", specifier = ">=0.39" },
     { name = "google-genai", marker = "extra == 'gemini'", specifier = ">=1.0" },
     { name = "openai", marker = "extra == 'nvidia'", specifier = ">=1.40" },
+    { name = "openai", marker = "extra == 'ollama'", specifier = ">=1.40" },
     { name = "openai", marker = "extra == 'openai'", specifier = ">=1.40" },
     { name = "pydantic", specifier = ">=2.8" },
     { name = "rich", specifier = ">=13.7" },
     { name = "tiktoken", marker = "extra == 'tokens'", specifier = ">=0.7" },
     { name = "typer", specifier = ">=0.12" },
 ]
-provides-extras = ["anthropic", "gemini", "nvidia", "openai", "tokens"]
+provides-extras = ["anthropic", "gemini", "nvidia", "ollama", "openai", "tokens"]
 
 [package.metadata.requires-dev]
 dev = [

@@ -11,16 +11,21 @@ trace, builds a deterministic handoff/tool graph, and asks a structured judge:
 It can also return **NO_FAULT** for healthy runs or **ABSTAIN** when evidence is
 insufficient. Context handling is lossless by default; truncation is explicit.
 
-> **Status: v0.4.0 is published on PyPI.** This release adds Who&When adapters,
-> four attribution configs, split-manifest tooling, strict reference checks,
-> pruning-aware run logs, and the documented Python API. The project does not
-> claim official benchmark numbers; see the
+> **Status: v0.5.0 is published on PyPI.** This release adds the full P0
+> free-NVIDIA Who&When v1 comparison, per-trace failure sidecars, the frozen
+> developer API, OpenAI-style chat ingestion, and hardened real providers. The
+> P0 results are a free-judge replication, not a paper reproduction; see the
 > [benchmark documentation](https://github.com/ammarfitwalla/casetrace/blob/main/docs/benchmarks.md)
-> for reproduction details and a clearly labelled illustrative sample.
+> for aggregate results, confidence intervals, and limitations.
 
 **Docs:** [project overview](https://github.com/ammarfitwalla/casetrace/blob/main/project_overview.md)
 · [Python API](https://github.com/ammarfitwalla/casetrace/blob/main/docs/python_api.md)
+· [debug a failing agent](https://github.com/ammarfitwalla/casetrace/blob/main/docs/walkthrough.md)
+· [CI recipe](https://github.com/ammarfitwalla/casetrace/blob/main/docs/ci.md)
 · [benchmarks](https://github.com/ammarfitwalla/casetrace/blob/main/docs/benchmarks.md)
+· [1.0 release notes](https://github.com/ammarfitwalla/casetrace/blob/main/docs/release_notes_1.0.md)
+· [post-1.0 backlog](https://github.com/ammarfitwalla/casetrace/blob/main/docs/post_1.0_backlog.md)
+· [changelog](https://github.com/ammarfitwalla/casetrace/blob/main/CHANGELOG.md)
 · [attribution protocol](https://github.com/ammarfitwalla/casetrace/blob/main/casetrace_attribution_protocol.md)
 
 ## Install
@@ -35,6 +40,7 @@ python -m pip install "casetrace[gemini]"
 python -m pip install "casetrace[openai]"
 python -m pip install "casetrace[nvidia]"
 python -m pip install "casetrace[anthropic]"
+python -m pip install "casetrace[ollama]"
 
 # Optional exact token counting
 python -m pip install "casetrace[tokens]"
@@ -43,9 +49,65 @@ python -m pip install "casetrace[tokens]"
 uv tool install casetrace
 ```
 
-## Quickstart
+## Quickstart: embed CaseTrace
 
-The offline demo is deterministic and needs no API key or network:
+Install the package, build a trace in code, and attribute it:
+
+```python
+from casetrace import TraceBuilder, attribute
+
+trace = (
+    TraceBuilder(id="run-123", dataset="my_agent")
+    .add("planner", kind="plan", content="Fetch the price, then verify the total.")
+    .add("executor", kind="tool_call", tool_name="http_get", tool_input={"url": "..."})
+    .add(
+        "executor",
+        kind="tool_result",
+        tool_name="http_get",
+        tool_output='{"unit_price": 120}',
+        references=[1],
+    )
+    .add(
+        "verifier",
+        kind="verify",
+        content="Checked the total.",
+        references=[2],
+        status="error",
+        error_type="arithmetic_error",
+    )
+    .build()
+)
+
+result = attribute(trace)  # offline stub, no key or network
+verdict = result.verdict
+print(verdict.verdict, verdict.agent, verdict.step, verdict.error_mode)
+```
+
+`attribute` returns an `Attribution` with the verdict, token accounting, and an
+optional run log. Pass `out="results/runs.jsonl"` to persist it. Use
+`evaluate(...)` for a suite and `build_report(...)` for Markdown. The full
+surface is in the [Python API documentation](https://github.com/ammarfitwalla/casetrace/blob/main/docs/python_api.md).
+
+To call a real provider, install its extra and pass a provider and model:
+
+```python
+# python -m pip install "casetrace[nvidia]"
+result = attribute(
+    trace,
+    provider="nvidia",
+    model="nvidia/nemotron-3.5-super-vl-120b-a12b",
+)
+```
+
+Set `NVIDIA_API_KEY`, `GOOGLE_API_KEY`, `OPENAI_API_KEY`, or
+`ANTHROPIC_API_KEY` in the environment. See the
+[Python API documentation](https://github.com/ammarfitwalla/casetrace/blob/main/docs/python_api.md)
+for adapters, custom providers, errors, and cost fields.
+
+## Command line
+
+The same engine is available as a CLI. The offline demo is deterministic and
+needs no API key or network:
 
 ```bash
 casetrace demo                 # faulted sample
@@ -67,6 +129,18 @@ casetrace analyze path/to/trace.jsonl --provider gemini --model gemini-2.5-flash
 
 # Or export NVIDIA_API_KEY="..." and use --provider nvidia
 ```
+
+Use a local Ollama model with no hosted API:
+
+```bash
+ollama serve
+ollama pull qwen2.5:7b-instruct
+casetrace analyze path/to/trace.jsonl \
+  --provider ollama --model qwen2.5:7b-instruct
+```
+
+`OLLAMA_BASE_URL` defaults to `http://localhost:11434/v1`. Local models are
+useful for development and smoke testing; they are not the P0 benchmark judge.
 
 Persist a protocol-shaped JSONL run log and build a report:
 
@@ -110,6 +184,50 @@ print(attribution.verdict.agent, attribution.verdict.step)
 print(attribution.to_json())
 ```
 
+Build a trace in code without hand-assigning step indices:
+
+```python
+from casetrace import TraceBuilder, attribute
+
+trace = (
+    TraceBuilder(id="run-123", dataset="my_agent")
+    .add("planner", kind="plan", content="Fetch the price, then verify it.")
+    .add("executor", kind="tool_call", tool_name="http_get", tool_input={"url": "..."})
+    .add(
+        "executor",
+        kind="tool_result",
+        tool_name="http_get",
+        tool_output='{"unit_price": 120}',
+        references=[1],
+    )
+    .add(
+        "verifier",
+        kind="verify",
+        content="Verified the total.",
+        references=[2],
+        status="error",
+        error_type="arithmetic_error",
+    )
+    .build()
+)
+
+print(attribute(trace).verdict.verdict)
+```
+
+Already log OpenAI-style chat messages? Normalize them directly:
+
+```python
+from casetrace import attribute, parse_openai_messages
+
+trace = parse_openai_messages(messages, id="run-123", dataset="my_agent")
+print(attribute(trace).verdict.verdict)
+```
+
+`attribute("chat.json")` also auto-detects a JSON object with a `messages` list.
+Custom formats only need a callable that returns a validated `Trajectory`; see
+the `TraceAdapter` protocol in the
+[Python API documentation](https://github.com/ammarfitwalla/casetrace/blob/main/docs/python_api.md).
+
 Persist a run log, evaluate a suite, then report:
 
 ```python
@@ -141,6 +259,8 @@ except ReferenceValidationError as exc:
 a named benchmark with local `data=` and optional `split=`. The full signatures,
 result properties, error handling, and custom providers are in the
 [Python API documentation](https://github.com/ammarfitwalla/casetrace/blob/main/docs/python_api.md).
+The 1.0 freeze, deprecation policy, and error taxonomy are in
+[API stability](https://github.com/ammarfitwalla/casetrace/blob/main/docs/api_stability.md).
 Runnable examples are in
 [python_api.py](https://github.com/ammarfitwalla/casetrace/blob/main/examples/python_api.py)
 and
@@ -161,10 +281,17 @@ Supported configs: `structure_first`, `all_at_once`, `binary_search`,
 `step_by_step`. Supported datasets: `controlled_mixed`, `generic_jsonl`,
 `whowhen_v1_algo`, `whowhen_v1_handcrafted`, `whowhen_pro_text`.
 
-For dataset downloads, label mapping, split freezing, the full reproduction
-sequence, and the labelled 10-trace-per-split CaseTrace vs Who&When comparison,
-see the
+For dataset downloads, label mapping, split freezing, the P0 free-NVIDIA runbook,
+paired bootstrap statistics, and the full aggregate results, see the
 [benchmark documentation](https://github.com/ammarfitwalla/casetrace/blob/main/docs/benchmarks.md).
+The P0 source checkout also includes `scripts/benchmark_stats.py` for paired
+confidence intervals and a prompt/checksum manifest.
+
+The P0 comparison is deliberately reported as a negative/inconclusive result:
+`structure_first` has a small point-estimate advantage in agent accuracy on both
+Who&When v1 splits, but the 95% paired-bootstrap intervals cross zero, and
+exact-step/joint accuracy is essentially flat. The controlled suite slightly
+favors `all_at_once` within noise, with a 0% false-alarm rate for both configs.
 Do not report `stub` runs as benchmark results.
 
 ## How it works
@@ -214,19 +341,49 @@ never sent to a judge.
 | `casetrace demo [--trace fault\|clean] [--json]` | Run the bundled offline samples. |
 | `casetrace version` | Print the installed version. |
 
-Providers: `stub` (default), `gemini`, `openai`, `nvidia`, `anthropic`.
+Providers: `stub` (default), `gemini`, `openai`, `nvidia`, `anthropic`,
+`ollama`. Real provider calls use bounded exponential backoff with `Retry-After` support,
+configurable timeouts, corrective JSON parse retries, empty-response checks, and
+secret redaction in error messages.
 
 ## Run logs and reports
 
-`--out` appends one JSON object per run with `run_id`, `dataset`, `config`,
-`model`, trace metadata, pruning info, ground truth, prediction, metrics, and
-cost. Reports group by pruning policy and never mix `lossless`, `truncated`, and
-legacy `unknown` logs. `eval` resumes by default; use `--overwrite` to replace an
-existing log.
+`--out` appends one JSON object per run with `run_id`, `trace_id`, `dataset`,
+`config`, `model`, trace metadata, pruning info, ground truth, prediction,
+metrics, and cost. Cost records include `cost_usd`, a `cost_basis`, and the number
+of `parse_failures`; models without a configured price show `n/a` instead of a
+fabricated `$0.00`. Reports group by pruning policy and never mix `lossless`,
+`truncated`, and legacy `unknown` logs. `eval` resumes by default; use
+`--overwrite` to replace an existing log.
 
 The bundled `controlled_mixed` suite has 40 synthetic traces (10 clean, 10
 planner faults, 10 tool faults, 10 verifier faults). It exercises the pipeline;
 it is not a public benchmark.
+
+## Troubleshooting
+
+- **Missing key:** real providers read `NVIDIA_API_KEY`, `GOOGLE_API_KEY`,
+  `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY` from the environment. The error names
+  the missing variable; the key is never written to a run log.
+- **Rate limits or empty responses:** providers retry with bounded exponential
+  backoff and honor `Retry-After`. Tune the budget with
+  `CASETRACE_MAX_RETRIES`, `CASETRACE_RETRY_BASE_DELAY`,
+  `CASETRACE_RETRY_MAX_DELAY`, and `CASETRACE_RETRY_JITTER`. Raise the request
+  timeout with `CASETRACE_HTTP_TIMEOUT` (or the provider-specific timeout
+  variable).
+- **A single trace keeps failing:** `eval --continue-on-error` writes it to
+  `<out>.failures.jsonl` and keeps the main run log clean. Re-run the same
+  command to retry only the missing traces; `--overwrite` starts fresh.
+- **Parse failures:** `parse_failures` counts judge responses that needed a
+  corrective retry. The run log keeps the final prediction and the failure
+  count; a trace that exhausts retries is reported as failed rather than
+  silently scored.
+- **Cost looks like `n/a`:** the model has no built-in price. Add a local
+  snapshot with `CASETRACE_PRICING_FILE`; unknown prices are never reported as
+  `$0.00`.
+- **Unexpected `ABSTAIN`:** abstention is conservative and its threshold is not
+  calibrated. Inspect the verdict evidence and retry with a stronger judge
+  before treating it as a healthy run.
 
 ## Limitations
 
@@ -236,11 +393,21 @@ it is not a public benchmark.
   on it are not evidence of attribution quality.
 - Token counts are estimates (~4 characters/token) unless the `[tokens]` extra
   is installed.
-- No official benchmark numbers are claimed. The Who&When comparison in the
-  benchmark docs is a small illustrative sample, not a controlled paper rerun.
+- The P0 Who&When comparison is a free-NVIDIA-judge replication, not a
+  controlled paper rerun. It uses CaseTrace's prompts and exact agent/step
+  matching, so do not compare its numbers directly with the paper's table.
+  Aggregate results are published; raw rows and trace-derived evidence stay
+  local.
+- The free NVIDIA NIM judge may be rate-limited or retired at any time; P0 is run
+  with $0 paid API spend and reports `cost_basis=free_tier`.
+- Who&When v1 declares no dataset license, so publish aggregate statistics only;
+  keep raw rows and trace-derived evidence local.
 - Who&When Pro parser coverage is best-effort and its error-mode F1 is
   uncalibrated against official framework evaluators.
-- Real providers are experimental and are not exercised in CI.
+- Real providers are experimental and are not exercised in CI, though retries,
+  timeouts, parse-failure accounting, and error redaction have offline tests.
+- Models without a built-in price entry show `cost_basis=unknown` and `n/a`;
+  supply contract prices with `CASETRACE_PRICING_FILE`.
 - `ABSTAIN` is supported but its confidence threshold is not calibrated.
 - Framework-specific adapters (OpenTelemetry, LangGraph) are planned; the
   generic adapter is best-effort.

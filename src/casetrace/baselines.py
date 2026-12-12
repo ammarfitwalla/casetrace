@@ -7,9 +7,11 @@ import time
 
 from .attributor import (
     ALL_AT_ONCE_SYSTEM_PROMPT,
+    PARSE_RETRY_HINT,
     AttributionResult,
     extract_json,
-    run_provider,
+    parse_retry_count,
+    run_judge,
 )
 from .graph import build_graph, count_tokens, render_context
 from .providers.base import Provider
@@ -63,21 +65,22 @@ class AllAtOnceJudge:
                 pruned_tokens=tokens,
             )
 
-        verdict, latency_ms, input_tokens, output_tokens = run_provider(
+        call = run_judge(
             self.provider,
             system=ALL_AT_ONCE_SYSTEM_PROMPT,
             user=context,
         )
         return AttributionResult(
-            verdict=verdict,
+            verdict=call.verdict,
             graph=graph,
             context=context,
             original_tokens=tokens,
             pruned_tokens=tokens,
-            llm_calls=1,
-            latency_ms=latency_ms,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
+            llm_calls=call.llm_calls,
+            latency_ms=call.latency_ms,
+            input_tokens=call.input_tokens,
+            output_tokens=call.output_tokens,
+            parse_failures=call.parse_failures,
         )
 
 
@@ -107,15 +110,17 @@ class BinarySearchJudge:
                 pruned_tokens=tokens,
             )
 
-        verdict, latency_ms, input_tokens, output_tokens = run_provider(
+        call = run_judge(
             self.provider,
             system=ALL_AT_ONCE_SYSTEM_PROMPT,
             user=context,
         )
-        calls = 1
-        total_latency = latency_ms
-        total_input = input_tokens
-        total_output = output_tokens
+        verdict = call.verdict
+        calls = call.llm_calls
+        total_latency = call.latency_ms
+        total_input = call.input_tokens
+        total_output = call.output_tokens
+        parse_failures = call.parse_failures
 
         indices = [step.index for step in trajectory.sorted_steps()]
         if verdict.verdict is VerdictType.FAULT and len(indices) > 1:
@@ -126,7 +131,8 @@ class BinarySearchJudge:
                 window = indices[low : middle + 1]
                 window_context = _render_window(trajectory, window)
                 response = _query_window(self.provider, window_context)
-                calls += 1
+                calls += response.llm_calls
+                parse_failures += response.parse_failures
                 total_latency += response.latency_ms
                 total_input += response.input_tokens
                 total_output += response.output_tokens
@@ -150,6 +156,7 @@ class BinarySearchJudge:
             latency_ms=total_latency,
             input_tokens=total_input,
             output_tokens=total_output,
+            parse_failures=parse_failures,
         )
 
 
@@ -178,6 +185,7 @@ class StepByStepJudge:
         total_latency = 0
         total_input = 0
         total_output = 0
+        parse_failures = 0
         abstained: Verdict | None = None
 
         for step in steps:
@@ -186,18 +194,19 @@ class StepByStepJudge:
                 f"Step under review: [{step.index}] {step.agent} "
                 f"({step.kind.value})\n\n{prefix}"
             )
-            verdict, latency_ms, input_tokens, output_tokens = run_provider(
+            call = run_judge(
                 self.provider,
                 system=STEP_BY_STEP_SYSTEM_PROMPT,
                 user=user,
             )
-            calls += 1
-            total_latency += latency_ms
-            total_input += input_tokens
-            total_output += output_tokens
-            if verdict.verdict is VerdictType.FAULT:
+            calls += call.llm_calls
+            total_latency += call.latency_ms
+            total_input += call.input_tokens
+            total_output += call.output_tokens
+            parse_failures += call.parse_failures
+            if call.verdict.verdict is VerdictType.FAULT:
                 return AttributionResult(
-                    verdict=verdict,
+                    verdict=call.verdict,
                     graph=graph,
                     context=context,
                     original_tokens=tokens,
@@ -206,9 +215,10 @@ class StepByStepJudge:
                     latency_ms=total_latency,
                     input_tokens=total_input,
                     output_tokens=total_output,
+                    parse_failures=parse_failures,
                 )
-            if verdict.verdict is VerdictType.ABSTAIN:
-                abstained = verdict
+            if call.verdict.verdict is VerdictType.ABSTAIN:
+                abstained = call.verdict
 
         final_verdict = abstained or Verdict(
             verdict=VerdictType.NO_FAULT,
@@ -225,6 +235,7 @@ class StepByStepJudge:
             latency_ms=total_latency,
             input_tokens=total_input,
             output_tokens=total_output,
+            parse_failures=parse_failures,
         )
 
 
@@ -238,22 +249,63 @@ class _WindowResponse:
         latency_ms: int,
         input_tokens: int,
         output_tokens: int,
+        llm_calls: int,
+        parse_failures: int,
     ) -> None:
         self.contains_fault = contains_fault
         self.latency_ms = latency_ms
         self.input_tokens = input_tokens
         self.output_tokens = output_tokens
+        self.llm_calls = llm_calls
+        self.parse_failures = parse_failures
 
 
 def _query_window(provider: Provider, context: str) -> _WindowResponse:
-    started = time.perf_counter()
-    completion = provider.complete(system=BINARY_SEARCH_SYSTEM_PROMPT, user=context)
-    latency_ms = int((time.perf_counter() - started) * 1000)
+    retries = parse_retry_count()
+    latency_ms = 0
+    input_tokens = 0
+    output_tokens = 0
+    llm_calls = 0
+    parse_failures = 0
+    current_context = context
+
+    for attempt in range(1, retries + 2):
+        started = time.perf_counter()
+        completion = provider.complete(
+            system=BINARY_SEARCH_SYSTEM_PROMPT,
+            user=current_context,
+        )
+        latency_ms += int((time.perf_counter() - started) * 1000)
+        input_tokens += completion.input_tokens or 0
+        output_tokens += completion.output_tokens or 0
+        llm_calls += 1
+
+        parsed = _parse_contains_fault(completion.text)
+        if parsed is not None:
+            return _WindowResponse(
+                parsed,
+                latency_ms=latency_ms,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                llm_calls=llm_calls,
+                parse_failures=parse_failures,
+            )
+
+        parse_failures += 1
+        if attempt <= retries:
+            current_context = (
+                context
+                + PARSE_RETRY_HINT
+                + " The object must contain contains_fault true or false."
+            )
+
     return _WindowResponse(
-        _parse_contains_fault(completion.text),
+        None,
         latency_ms=latency_ms,
-        input_tokens=completion.input_tokens or 0,
-        output_tokens=completion.output_tokens or 0,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        llm_calls=llm_calls,
+        parse_failures=parse_failures,
     )
 
 

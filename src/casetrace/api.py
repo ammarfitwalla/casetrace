@@ -39,6 +39,7 @@ from .graph import (
     ReferenceValidationError,
     validate_references,
 )
+from .pricing import estimate_cost_usd
 from .providers import create_provider
 from .providers.base import Provider
 from .report import GroupSummary, build_report_markdown, load_run_logs, summarize
@@ -140,6 +141,11 @@ class Attribution:
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-ready representation of the attribution."""
 
+        cost = estimate_cost_usd(
+            self.model,
+            self.result.input_tokens,
+            self.result.output_tokens,
+        )
         payload: dict[str, Any] = {
             "trace_id": self.trajectory.id,
             "dataset": self.trajectory.dataset,
@@ -157,6 +163,9 @@ class Attribution:
                 "llm_calls": self.result.llm_calls,
                 "input_tokens": self.result.input_tokens,
                 "output_tokens": self.result.output_tokens,
+                "parse_failures": self.result.parse_failures,
+                "cost_usd": cost.usd,
+                "cost_basis": cost.basis,
                 "latency_ms": self.result.latency_ms,
             },
             "pruning": {
@@ -215,6 +224,13 @@ class Evaluation:
             "processed": self.outcome.processed,
             "skipped": self.outcome.skipped,
             "written": self.outcome.written,
+            "failed": self.outcome.failed,
+            "failures": [failure.to_dict() for failure in self.outcome.failures],
+            "failures_path": (
+                str(self.outcome.failures_path)
+                if self.outcome.failures_path is not None
+                else None
+            ),
             "overall": [item.model_dump(mode="json") for item in self.overall],
             "by_token_bucket": [
                 item.model_dump(mode="json") for item in self.by_token_bucket
@@ -320,6 +336,7 @@ def evaluate(
     progress: ProgressCallback | None = None,
     max_chars: int | None = None,
     strict_references: bool = False,
+    continue_on_error: bool = False,
 ) -> Evaluation:
     """Batch-evaluate a dataset and return aggregated summaries.
 
@@ -350,6 +367,10 @@ def evaluate(
             ``None`` (the default) keeps full context for every run.
         strict_references: Validate every selected trace before any run and
             raise :class:`ReferenceValidationError` on invalid references.
+        continue_on_error: Skip a trace whose provider retries are exhausted,
+            record it in ``<out>.failures.jsonl``, and keep evaluating. The
+            trace is not written to the main run log, so a resumed run retries
+            it. Configuration errors still raise immediately.
 
     Returns:
         An :class:`Evaluation` with run logs and overall/per-bucket summaries.
@@ -394,6 +415,7 @@ def evaluate(
         overwrite=overwrite,
         progress=progress,
         max_chars=max_chars,
+        continue_on_error=continue_on_error,
     )
 
     if out is not None:

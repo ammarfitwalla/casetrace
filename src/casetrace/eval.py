@@ -3,19 +3,47 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from .attributor import AttributionResult, StructureFirstAttributor
 from .baselines import AllAtOnceJudge, BinarySearchJudge, StepByStepJudge
-from .providers.base import Provider
+from .providers.base import Provider, RetryExhaustedError
+from .providers.retry import redact_secrets
 from .runlog import append_run_log, build_run_log
 from .schemas import ConfigName, RunLog, Trajectory
+
+_LOGGER = logging.getLogger(__name__)
 
 ProgressCallback = Callable[[int, int, Trajectory, AttributionResult | None], None]
 """Called as ``(position, total, trajectory, result)``; ``result`` is ``None``
 when a run was skipped because it already exists in the output log."""
+
+
+@dataclass(frozen=True)
+class EvalFailure:
+    """One trace that exhausted its retry budget and was skipped."""
+
+    trace_id: str
+    run_id: str
+    dataset: str
+    config: ConfigName
+    model: str
+    error: str
+
+    def to_dict(self) -> dict[str, str]:
+        """Return a JSON-ready representation of the failure."""
+
+        return {
+            "trace_id": self.trace_id,
+            "run_id": self.run_id,
+            "dataset": self.dataset,
+            "config": self.config.value,
+            "model": self.model,
+            "error": self.error,
+        }
 
 
 @dataclass(frozen=True)
@@ -25,8 +53,23 @@ class EvalOutcome:
     processed: int
     skipped: int
     written: int
+    failed: int = 0
     run_logs: tuple[RunLog, ...] = ()
     """Run logs produced by this call. Skipped runs are not included."""
+    failures: tuple[EvalFailure, ...] = ()
+    """Retry-exhausted traces skipped by this call, if continuing on error."""
+    failures_path: Path | None = None
+    """Sidecar JSONL path for this call's failures, if any."""
+
+
+def append_failure(path: str | Path, failure: EvalFailure) -> Path:
+    """Append ``failure`` as one JSON line, creating parent directories."""
+
+    destination = Path(path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with destination.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(failure.to_dict(), ensure_ascii=False) + "\n")
+    return destination
 
 
 def make_judge(
@@ -113,6 +156,7 @@ def run_evaluation(
     overwrite: bool = False,
     progress: ProgressCallback | None = None,
     max_chars: int | None = None,
+    continue_on_error: bool = False,
 ) -> EvalOutcome:
     """Attribute every trajectory and optionally append protocol-shaped logs.
 
@@ -122,12 +166,25 @@ def run_evaluation(
     ``(run_id, model)`` pair already in ``out`` is skipped, which makes a long
     real-provider run restartable. ``overwrite=True`` truncates ``out`` first
     and takes precedence over ``resume``.
+
+    When ``continue_on_error`` is set, a trace that exhausts the provider's
+    retry budget is recorded in ``<out>.failures.jsonl`` and the batch keeps
+    going. The main run log stays clean, and a later resumed run retries the
+    failed trace because it was never written there. Configuration errors such
+    as a missing API key still raise immediately.
     """
 
     destination = Path(out) if out is not None else None
+    failures_destination = (
+        destination.with_name(f"{destination.stem}.failures.jsonl")
+        if destination is not None
+        else None
+    )
     if destination is not None and overwrite:
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text("", encoding="utf-8")
+        if failures_destination is not None:
+            failures_destination.write_text("", encoding="utf-8")
 
     existing = (
         existing_run_keys(destination)
@@ -139,8 +196,10 @@ def run_evaluation(
     processed = 0
     skipped = 0
     written = 0
+    failed = 0
     total = len(trajectories)
     run_logs: list[RunLog] = []
+    failures: list[EvalFailure] = []
 
     for position, trajectory in enumerate(trajectories, start=1):
         processed += 1
@@ -151,7 +210,31 @@ def run_evaluation(
                 progress(position, total, trajectory, None)
             continue
 
-        result = judge.attribute(trajectory)
+        try:
+            result = judge.attribute(trajectory)
+        except RetryExhaustedError as exc:
+            if not continue_on_error:
+                raise
+            failure = EvalFailure(
+                trace_id=trajectory.id,
+                run_id=run_id,
+                dataset=trajectory.dataset,
+                config=config,
+                model=model,
+                error=redact_secrets(str(exc)),
+            )
+            if failures_destination is not None:
+                append_failure(failures_destination, failure)
+            failures.append(failure)
+            failed += 1
+            _LOGGER.warning(
+                "trace %s (%s) skipped after retry exhaustion: %s",
+                trajectory.id,
+                run_id,
+                failure.error,
+            )
+            continue
+
         run_log = build_run_log(trajectory, config, result, model=model, run_id=run_id)
         if destination is not None:
             append_run_log(destination, run_log)
@@ -164,13 +247,18 @@ def run_evaluation(
         processed=processed,
         skipped=skipped,
         written=written,
+        failed=failed,
         run_logs=tuple(run_logs),
+        failures=tuple(failures),
+        failures_path=failures_destination if failed else None,
     )
 
 
 __all__ = [
+    "EvalFailure",
     "EvalOutcome",
     "ProgressCallback",
+    "append_failure",
     "existing_run_keys",
     "make_judge",
     "run_evaluation",

@@ -10,11 +10,15 @@ permissions:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.13"]
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12", "3.13"]
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install uv (pinned)
@@ -25,6 +29,8 @@ jobs:
         run: uv run ruff check .
       - name: Type check
         run: uv run mypy src
+      - name: Secret scan
+        run: uv run python scripts/check_secrets.py
       - name: Dependency audit
         run: |
           uv export --format requirements-txt --no-hashes --no-emit-project \
@@ -37,6 +43,7 @@ jobs:
         run: |
           uv run python examples/python_api.py
           uv run python examples/evaluate_suite.py
+          uv run python examples/openai_chat.py
       - name: Offline eval/report smoke test
         run: |
           uv run casetrace eval --dataset controlled_mixed --provider stub \
@@ -44,14 +51,20 @@ jobs:
           uv run casetrace report --input "$RUNNER_TEMP/runs.jsonl" --json > /dev/null
       - name: Build and verify wheel
         run: |
+          rm -rf dist
           uv build
+          uv run python scripts/check_wheel.py
           uv venv "$RUNNER_TEMP/wheel-venv"
-          uv pip install --python "$RUNNER_TEMP/wheel-venv/bin/python" dist/*.whl
-          "$RUNNER_TEMP/wheel-venv/bin/python" -c \
-            "from casetrace import BinarySearchJudge, StepByStepJudge, attribute, build_report, evaluate, load_whowhen_pro, load_whowhen_v1, select_heldout; print('api-ok')"
-          "$RUNNER_TEMP/wheel-venv/bin/casetrace" eval --dataset controlled_mixed \
-            --provider stub --out "$RUNNER_TEMP/wheel-runs.jsonl" --json > /dev/null
-          "$RUNNER_TEMP/wheel-venv/bin/casetrace" report \
-            --input "$RUNNER_TEMP/wheel-runs.jsonl" --json > /dev/null
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            VENV_PY="$RUNNER_TEMP/wheel-venv/Scripts/python.exe"
+            VENV_CT="$RUNNER_TEMP/wheel-venv/Scripts/casetrace.exe"
+          else
+            VENV_PY="$RUNNER_TEMP/wheel-venv/bin/python"
+            VENV_CT="$RUNNER_TEMP/wheel-venv/bin/casetrace"
+          fi
+          uv pip install --python "$VENV_PY" dist/*.whl
+          "$VENV_PY" -c "from casetrace import BinarySearchJudge, StepByStepJudge, TraceBuilder, attribute, build_report, evaluate, load_whowhen_pro, load_whowhen_v1, select_heldout, parse_openai_messages; print('api-ok')"
+          "$VENV_CT" eval --dataset controlled_mixed --provider stub --out "$RUNNER_TEMP/wheel-runs.jsonl" --json > /dev/null
+          "$VENV_CT" report --input "$RUNNER_TEMP/wheel-runs.jsonl" --json > /dev/null
       - name: Offline smoke test
         run: uv run casetrace demo --json
