@@ -106,7 +106,7 @@ unattended benchmark runtime.
       JSON/Markdown outputs, manifest, prompt hashes, and dataset revision.
 - [x] Publish aggregate-only results with confidence intervals, token/latency/
       call/cost data, negative findings, and free-judge limitations.
-- [ ] Bump to `0.5.0`, run the release gate, merge, tag, and publish.
+- [x] Bump to `0.5.0`, run the release gate, merge, tag, and publish.
 
 Gate: six complete logs, reproducible stats command, no benchmark overclaim,
 `v0.5.0` on PyPI.
@@ -166,7 +166,7 @@ Estimate: 1-2 days.
 
 ### M4: Security, packaging, and release engineering
 
-- [ ] Rotate the exposed NVIDIA and Gemini keys before release.
+- [x] Rotate the exposed NVIDIA and Gemini keys before release (user-confirmed before tagging).
 - [x] Add secret scanning to CI and verify redaction in logs/errors.
 - [x] Keep dependency audit, pinned Actions, and Trusted Publishing.
 - [x] Add a changelog and a release checklist.
@@ -186,7 +186,7 @@ Estimate: 1 day.
 - [x] Add a CI recipe and a "debug a failing agent" walkthrough.
 - [x] Publish benchmark results with honest limitations and negative findings.
 - [x] Add a troubleshooting section for keys, rate limits, and parse failures.
-- [ ] Run the complete release gate from a clean environment.
+- [x] Run the complete release gate from a clean environment.
 - [x] Write release notes that state what 1.0 does and does not guarantee.
 
 Gate: a new developer can go from install to a verdict in under ten minutes

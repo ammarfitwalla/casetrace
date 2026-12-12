@@ -1,7 +1,6 @@
-# CaseTrace 1.0
+# CaseTrace 1.0.0
 
-> **Draft for the `v1.0.0` release.** Finalize the benchmark links and version
-> at tagging. Do not present this note as released before the tag exists.
+Released: 2026-12-12.
 
 CaseTrace is a flight recorder for multi-agent AI systems. It reads an execution
 trace, builds a deterministic handoff/tool graph, and asks a structured judge
@@ -78,6 +77,7 @@ split after seeing scores.
   isolation.
 - OpenTelemetry, LangGraph, CrewAI, AutoGen, or OpenAI Agents SDK adapters.
   OpenTelemetry is tracked separately; the rest are post-1.0 backlog items.
+- A paid-provider benchmark matrix or paper-reproduction claim.
 - Async clients, concurrency controls, multi-judge ensembles, automatic prompt
   tuning, or paid-provider benchmark matrices.
 - Hugging Face result publication or redistribution of the raw benchmark data.
